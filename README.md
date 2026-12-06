@@ -1,6 +1,12 @@
-# Search Nova 1.3.3
+# Search Nova 1.3.4
 
-根据朋友提供的 Search Material 3 Expressive 9.2 改编的独立用户脚本。成品是本目录的 `Search-Nova.user.js`；原文件没有覆盖或修改。1.3.3 补齐 Bing 视频卡片横向推荐胶囊/右滑箭头与「People also search for」内层文字的暗色可读性修复，延续克制纯净 Nova 配色与紫红暖渐变悬停光晕。
+根据朋友提供的 Search Material 3 Expressive 9.2 改编的独立用户脚本。成品是本目录的 `Search-Nova.user.js`；原文件没有覆盖或修改。
+
+- **远程安装 / 自动更新**：直接在 Violentmonkey / Tampermonkey 所在的浏览器打开 [Search-Nova.user.js（Raw）](https://raw.githubusercontent.com/ZHT0711/Search-Nova/main/Search-Nova.user.js) 即可安装或覆盖本地版，后续支持自动检查更新。
+
+## 1.3.4 远程更新元数据
+
+- 新增 `@homepageURL`、`@downloadURL`、`@updateURL` 指向 `ZHT0711/Search-Nova` 的 `main` 分支 Raw 地址，版本号升至 `1.3.4` 以便暴力猴平滑覆盖本地 `1.3.3`；脚本运行时逻辑与 `1.3.3` 完全一致。
 
 ## 1.3.3 细节收口
 
