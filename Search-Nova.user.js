@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Search Nova — Bing / 百度 / Google
 // @namespace    local.search-nova
-// @version      1.3.4
+// @version      1.3.5
 // @description  克制纯净 Nova 外观与紫红暖渐变卡片悬停光晕；三引擎单双列、知识图谱保留、防风控连续加载、跨域名偏好同步与手机触控适配；无远程运行依赖。
 // @author       基于朋友提供的 Search Material 3 Expressive 9.2 改编
 // @homepageURL  https://github.com/ZHT0711/Search-Nova
@@ -2716,6 +2716,24 @@ html.nova-site-google.nova-serp {
         color: var(--nova-text) !important;
         border-color: var(--nova-border) !important;
     }
+    /* High-priority overrides (after bingCSS) for Bing inline/bottom "People also search for" and video/image pills. */
+    html.nova-site-bing.nova-serp body #b_results :is(#brsv3, #b_mrs_DynamicMRS, .b_inline_ajax_rs, .b_rs, .b_mrs, [class*="pasf"], [class*="PASF"], [class*="InlineRS"], [class*="inline_rs"], [class*="rel_search"]) :is(a, a *, .b_suggestionText, .b_suggestionText *),
+    html.nova-site-bing.nova-serp body #b_results li.b_algo :is(.b_suggestionText, .b_suggestionText *, [class*="sugg"] a, [class*="sugg"] a *, [class*="rs"] a, [class*="rs"] a *) {
+        color: var(--nova-text) !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results :is(#brsv3, #b_mrs_DynamicMRS, .b_inline_ajax_rs, .b_rs, .b_mrs, [class*="pasf"], [class*="PASF"], [class*="InlineRS"], [class*="inline_rs"], [class*="rel_search"]) a :is(strong, b),
+    html.nova-site-bing.nova-serp body #b_results li.b_algo :is(.b_suggestionText, [class*="sugg"], [class*="rs"]) a :is(strong, b) {
+        color: var(--nova-accent) !important;
+        background: transparent !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results :is(.b_vidAns, .b_imgans, .acfImgAns, .b_ans) :is(.rel_ent, .rel_ent_w a, .b_slidebar a, .b_hList a, [class*="pill"] a, [class*="chip"] a) {
+        background-color: var(--nova-hover) !important; background-image: none !important;
+        color: var(--nova-text) !important; border: 1px solid var(--nova-card-line) !important;
+        box-shadow: none !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results :is(.b_vidAns, .b_imgans, .acfImgAns, .b_ans) :is(.rel_ent, .rel_ent_w a, .b_slidebar a, .b_hList a) :is(span, div, p) {
+        color: var(--nova-text) !important; background: transparent !important;
+    }
     html.nova-serp #nova-panel {
         background: var(--nova-card);
         border: 1px solid var(--nova-card-line);
@@ -3575,7 +3593,7 @@ html.nova-site-google.nova-serp {
         panel.setAttribute('aria-modal', 'true');
         panel.setAttribute('aria-labelledby', 'nova-title');
         panel.innerHTML = `
-            <header><div><h2 id="nova-title">搜索页外观</h2><small>Nova · ${adapter.label} · 1.3.4</small></div><button type="button" id="nova-close" aria-label="关闭设置">×</button></header>
+            <header><div><h2 id="nova-title">搜索页外观</h2><small>Nova · ${adapter.label} · 1.3.5</small></div><button type="button" id="nova-close" aria-label="关闭设置">×</button></header>
             <label class="nova-field" for="nova-mode">外观<select id="nova-mode"><option value="auto">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
             <label class="nova-field" for="nova-accent">强调色<select id="nova-accent"><option value="violet">Nova 紫</option><option value="blue">Firefox 蓝</option></select></label>
             <label class="nova-field" for="nova-layout">结果布局<select id="nova-layout"><option value="auto">跟随 AC／默认双列</option><option value="single">单列</option><option value="double">双列</option></select></label>

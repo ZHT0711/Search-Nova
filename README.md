@@ -1,4 +1,4 @@
-# Search Nova 1.3.4
+# Search Nova 1.3.5
 
 根据朋友提供的 Search Material 3 Expressive 9.2 改编的独立用户脚本。成品是本目录的 `Search-Nova.user.js`；原文件没有覆盖或修改。
 
