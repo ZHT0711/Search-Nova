@@ -1,8 +1,21 @@
-# Search Nova 1.3.5
+# Search Nova 1.4.0
 
 根据朋友提供的 Search Material 3 Expressive 9.2 改编的独立用户脚本。成品是本目录的 `Search-Nova.user.js`；原文件没有覆盖或修改。
 
 - **远程安装 / 自动更新**：直接在 Violentmonkey / Tampermonkey 所在的浏览器打开 [Search-Nova.user.js（Raw）](https://raw.githubusercontent.com/ZHT0711/Search-Nova/main/Search-Nova.user.js) 即可安装或覆盖本地版，后续支持自动检查更新。
+
+## 1.4.0 搜索增强整合与首屏免刷新修复
+
+- **首屏冷启动免刷新修复**：
+  - **Google / Bing 浅色首包兜底**：首次从地址栏搜索、浏览器尚未缓存 `Accept-CH: Sec-CH-Prefers-Color-Scheme` 时，服务端会先下发浅色 HTML/CSS 变量。现将 `googleTokenCSS` 与 `bingTokenCSS` 全部追加 `!important` 并同时绑定至 `html` 与 `body`/核心容器，且将 Google AI 概览 `--m3c1..--m3c23`、正文段落、代码胶囊、引用来源角标（如“博客园 +2”）及右侧来源卡文字规则扩展至 `#eKIzJc` / `.LT6XE` / `.WaaZC` 等全部 AI 容器，首屏无需按 F5 刷新即可直接呈现清晰的深色卡片白字。
+  - **Google 异步流式 AI 概览监听**：`pageObserver` 扩展监听 `#eKIzJc`、`.YzCcne`、`.CuvrIe`、`.M8OgIe`，未命中服务端缓存的新查询在异步流式插入 AI 概览后自动触发分类与遮罩清洗，无需手动刷新。
+  - **Dark Reader `<head>` 锁与样式顺序**：`document-start` 阶段 `<head>` 尚未生成时注册一次性子节点监听，在 `<head>` 创建瞬间将 `<meta name="darkreader-lock">` 移入 `document.head` 顶部并将 `#search-nova-styles` 置于原生样式之后，确保 Dark Reader 的 `document.head` 观察器立即退出动态反色。
+- **Bing 顶栏白条修复（`.b_vtl_deeplinks`）**：修复带双列子链接的官方头牌结果卡（如 Steam 官网 `.b_vtl_deeplinks .b_tpcn .tptt`）因原生 `var(--rwk)` 默认 `#ffffff` 导致的站点名横向白条，并一并清理 `#b_tween` 结果计数底框。
+- **跨引擎快捷切换与统一时间筛选栏（`#nova-quickbar`，可开关）**：在结果区顶部提供保留实时搜索框关键词的一键切换（`Google · Bing · 百度` + `GitHub · 知乎 · B站 · Reddit`，支持 `Alt+1/2/3` 快捷键与 `Ctrl/Shift+点击` 新标签打开）及三引擎统一时间快筛（`不限 · 24小时 · 一周 · 一月 · 一年`）。
+- **直连去重定向（可开关）**：自动解码 Bing `/ck/a` 的 `u=a1...` Base64URL 跳转链接、剥离 Google `/url?q=` 跳转与 `ping`/`onmousedown` 劫持、提取百度 `.c-container[mu]` 真实外链替换 `baidu.com/link?url=`。
+- **键盘快捷键导航（可开关）**：非输入态支持 `j` / `k` 上下切换结果卡片（激活同款紫红暖渐变光晕边框）、`Enter` / `o` 打开（`Shift+Enter` / `O` 新标签打开）、`/` 聚焦搜索框、`n` 加载下一页。
+- **赞助广告净化与自定义域名屏蔽（可开关）**：自动隐藏三引擎常见赞助广告卡；悬停普通结果卡右上角显示轻量 `×` 按钮一键屏蔽内容农场域名，支持在设置面板文本框按行编辑并通过 `GM_setValue` 跨域名同步。
+- **Google 连续加载下一页**：补齐 Google 滚动意图触发的 `#pnnext` 连续翻页、页码分隔条（含回到顶部）与 `/sorry/` 验证页熔断，与 Bing / 百度体验对齐。
 
 ## 1.3.4 远程更新元数据
 

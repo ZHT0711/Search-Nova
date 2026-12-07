@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Search Nova — Bing / 百度 / Google
 // @namespace    local.search-nova
-// @version      1.3.5
-// @description  克制纯净 Nova 外观与紫红暖渐变卡片悬停光晕；三引擎单双列、知识图谱保留、防风控连续加载、跨域名偏好同步与手机触控适配；无远程运行依赖。
+// @version      1.4.0
+// @description  克制纯净 Nova 外观与紫红暖渐变悬停光晕；跨引擎一键切换、时间快筛、直连去重定向、快捷键导航、域名屏蔽与三引擎连续加载；无远程运行依赖。
 // @author       基于朋友提供的 Search Material 3 Expressive 9.2 改编
 // @homepageURL  https://github.com/ZHT0711/Search-Nova
 // @downloadURL  https://raw.githubusercontent.com/ZHT0711/Search-Nova/main/Search-Nova.user.js
@@ -192,7 +192,29 @@
 
 
 
-            preloader: { enabled: false }
+            preloader: {
+                enabled: true,
+                offsetParam: 'start',
+                offsetStep: 10,
+                initialOffsetBase: 0,
+                findNextLink: (doc) => doc.querySelector('a#pnnext[href]'),
+                extractItems: (doc) => {
+                    const rso = doc.querySelector('#center_col #rso, #main #rso, #search #rso, #rso');
+                    if (!rso) return [];
+                    return [...rso.querySelectorAll('.MjjYud, .ULSxyf')].filter(node => {
+                        if (node.parentElement?.closest('.MjjYud, .ULSxyf')) return false;
+                        return Boolean(node.querySelector('h3, a[href], .A6K0A, .vt6azd'));
+                    });
+                },
+                getInsertAnchor: (root) => root.querySelector(':scope > #nova-pager-bar'),
+                getItemDedupKey: (el) => {
+                    const href = el.querySelector('a[href]:has(h3), .yuRUbf a[href]')?.getAttribute('href') || '';
+                    if (href.startsWith('/url?')) {
+                        try { return new URL(href, location.origin).searchParams.get('q') || href; } catch {}
+                    }
+                    return href;
+                }
+            }
         }
     };
 
@@ -201,8 +223,29 @@
 // Search Nova — standalone theme foundation. No remote libraries or font downloads.
     const STORAGE_KEY = 'search_nova_preferences_v1';
     const GLOBAL_STORAGE_KEY = 'search_nova_global_v1';
-    const DEFAULTS = { mode: 'auto', accent: 'violet', layout: 'auto', compact: false, autoPager: true };
+    const DEFAULTS = {
+        mode: 'auto',
+        accent: 'violet',
+        layout: 'auto',
+        compact: false,
+        autoPager: true,
+        quickBar: true,
+        directLinks: true,
+        vimNav: true,
+        cleanAds: true,
+        blockedDomains: []
+    };
     const HAS_GM_STORE = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
+
+    function normalizeDomainList(list) {
+        if (!Array.isArray(list)) return [];
+        const out = [];
+        for (const item of list) {
+            const d = String(item || '').trim().toLowerCase().replace(/^(?:https?:\/\/)?(?:www\.)?/, '').replace(/\/.*$/, '');
+            if (d && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(d) && !out.includes(d)) out.push(d);
+        }
+        return out.slice(0, 200);
+    }
 
     function readRawPrefs() {
         let local = {};
@@ -220,7 +263,12 @@
             accent: shared.accent ?? local.accent,
             layout: siteLayout ?? local.layout ?? shared.layout,
             compact: shared.compact ?? local.compact,
-            autoPager: shared.autoPager ?? local.autoPager
+            autoPager: shared.autoPager ?? local.autoPager,
+            quickBar: shared.quickBar ?? local.quickBar,
+            directLinks: shared.directLinks ?? local.directLinks,
+            vimNav: shared.vimNav ?? local.vimNav,
+            cleanAds: shared.cleanAds ?? local.cleanAds,
+            blockedDomains: shared.blockedDomains ?? local.blockedDomains
         };
     }
 
@@ -231,9 +279,14 @@
         state.layout = ['auto', 'single', 'double'].includes(src.layout) ? src.layout : DEFAULTS.layout;
         state.compact = src.compact === true;
         state.autoPager = src.autoPager !== false;
+        state.quickBar = src.quickBar !== false;
+        state.directLinks = src.directLinks !== false;
+        state.vimNav = src.vimNav !== false;
+        state.cleanAds = src.cleanAds !== false;
+        state.blockedDomains = normalizeDomainList(src.blockedDomains);
     }
 
-    const state = { ...DEFAULTS };
+    const state = { ...DEFAULTS, blockedDomains: [] };
     applyPrefsObject(readRawPrefs());
 
     const scheduleIdle = window.requestIdleCallback
@@ -252,22 +305,56 @@
                     accent: state.accent,
                     compact: state.compact,
                     autoPager: state.autoPager,
+                    quickBar: state.quickBar,
+                    directLinks: state.directLinks,
+                    vimNav: state.vimNav,
+                    cleanAds: state.cleanAds,
+                    blockedDomains: state.blockedDomains,
                     layoutBySite
                 });
             } catch {}
         }
     }
 
-    function syncDarkReaderLock(active) {
-        const head = document.head || document.documentElement;
+    let headReadyObserver = null;
+
+    function ensureHeadPlacement() {
+        const head = document.head;
         if (!head) return;
+        const meta = document.querySelector('meta[name="darkreader-lock"][data-nova-dr-lock]');
+        if (meta && meta.parentElement !== head) {
+            head.prepend(meta);
+        }
+    }
+
+    function watchForHeadCreation() {
+        if (document.head || headReadyObserver) return;
+        headReadyObserver = new MutationObserver(() => {
+            if (document.head) {
+                headReadyObserver.disconnect();
+                headReadyObserver = null;
+                ensureHeadPlacement();
+            }
+        });
+        headReadyObserver.observe(document.documentElement, { childList: true });
+    }
+
+    function syncDarkReaderLock(active) {
+        const host = document.head || document.documentElement;
+        if (!host) return;
         const existing = document.querySelector('meta[name="darkreader-lock"][data-nova-dr-lock]');
-        if (active && !existing) {
-            const meta = document.createElement('meta');
-            meta.name = 'darkreader-lock';
-            meta.dataset.novaDrLock = '1';
-            head.appendChild(meta);
-        } else if (!active && existing) {
+        if (active) {
+            if (!existing) {
+                const meta = document.createElement('meta');
+                meta.name = 'darkreader-lock';
+                meta.dataset.novaDrLock = '1';
+                if (document.head) document.head.prepend(meta);
+                else host.prepend(meta);
+            } else if (document.head && existing.parentElement !== document.head) {
+                document.head.prepend(existing);
+            }
+            if (!document.head) watchForHeadCreation();
+        } else if (existing) {
             existing.remove();
         }
     }
@@ -284,7 +371,9 @@
         root.classList.toggle('nova-site-baidu-mobile', nativeMobile);
         root.classList.toggle('nova-prepaint', prepaint);
         root.classList.toggle('nova-serp', serp);
+        root.classList.toggle('nova-clean-ads', serp && state.cleanAds);
         syncDarkReaderLock(serp);
+        ensureHeadPlacement();
         const companion = readCompanionLayout();
         root.classList.toggle('nova-ac', companion.present);
         root.classList.toggle('nova-ac-two', companion.columns === 2);
@@ -297,7 +386,7 @@
         if (!node) {
             node = document.createElement('style');
             node.id = id;
-            document.documentElement.appendChild(node);
+            (document.head || document.documentElement).appendChild(node);
         }
         if (node.textContent !== css) node.textContent = css;
         return node;
@@ -415,24 +504,32 @@ const polishedAiRoots = new WeakMap();
 
     function isNativeMaskRgb(bg) {
         return bg === 'rgb(255, 255, 255)' || bg === 'rgb(31, 31, 31)' ||
-            bg === 'rgb(32, 33, 36)' || bg === 'rgb(24, 24, 24)' || bg === 'rgb(16, 18, 24)';
+            bg === 'rgb(32, 33, 36)' || bg === 'rgb(24, 24, 24)' || bg === 'rgb(16, 18, 24)' ||
+            bg === 'rgb(240, 244, 249)' || bg === 'rgb(233, 238, 246)' ||
+            bg === 'rgb(248, 249, 250)' || bg === 'rgb(241, 243, 244)';
     }
 
     function hasNativeGradientMask(bgImg) {
-        return Boolean(bgImg && (bgImg.includes('255, 255, 255') || bgImg.includes('31, 31, 31') || bgImg.includes('32, 33, 36') || bgImg.includes('24, 24, 24')));
+        return Boolean(bgImg && (
+            bgImg.includes('255, 255, 255') || bgImg.includes('31, 31, 31') ||
+            bgImg.includes('32, 33, 36') || bgImg.includes('24, 24, 24') ||
+            bgImg.includes('240, 244, 249') || bgImg.includes('233, 238, 246') ||
+            bgImg.includes('248, 249, 250') || bgImg.includes('241, 243, 244')
+        ));
     }
 
     // Search engine compatibility correction (batched read -> write, reversible CSS classes).
     function polishGoogleAiOverview() {
-        document.querySelectorAll('.YzCcne').forEach(root => {
-            const sig = `${root.childElementCount}|${root.querySelectorAll('div, section, aside').length}`;
+        document.querySelectorAll('#eKIzJc, .YzCcne').forEach(root => {
+            if (root.classList.contains('YzCcne') && root.parentElement?.closest('#eKIzJc, .YzCcne')) return;
+            const nodes = [...root.querySelectorAll('div, section, aside')];
+            const sig = `${root.childElementCount}|${nodes.length}|${(root.textContent || '').length >> 6}`;
             if (polishedAiRoots.get(root) === sig) return;
             polishedAiRoots.set(root, sig);
 
             const host = root.closest('.nova-g-ai-standalone, .nova-g-card') || root;
             const hostRect = host.getBoundingClientRect();
             const safeRight = hostRect.right - 30;
-            const nodes = [...root.querySelectorAll('div, section, aside')];
             const expandBtns = [...root.querySelectorAll('[role="button"][aria-expanded]')];
 
             // Read phase: measure styles and geometry before any DOM mutation.
@@ -733,7 +830,8 @@ const polishedAiRoots = new WeakMap();
         }
 
         ensureStatusBar() {
-            const root = document.querySelector(adapter.resultsSelector);
+            const rawRoot = document.querySelector(adapter.resultsSelector);
+            const root = SITE_KEY === 'google' ? (rawRoot?.id === 'rso' ? rawRoot : rawRoot?.querySelector('#rso') || rawRoot) : rawRoot;
             if (!root) return null;
             let bar = document.getElementById('nova-pager-bar');
             if (!bar) {
@@ -806,7 +904,8 @@ const polishedAiRoots = new WeakMap();
 
         seedInitialItems() {
             this.seenItemKeys.clear();
-            const root = document.querySelector(adapter.resultsSelector);
+            const rawRoot = document.querySelector(adapter.resultsSelector);
+            const root = SITE_KEY === 'google' ? (rawRoot?.id === 'rso' ? rawRoot : rawRoot?.querySelector('#rso') || rawRoot) : rawRoot;
             if (!root) return;
             Array.from(root.children).forEach(el => {
                 const k = this.cfg.getItemDedupKey(el);
@@ -931,7 +1030,8 @@ const polishedAiRoots = new WeakMap();
                 this.reset();
                 return false;
             }
-            const root = document.querySelector(adapter.resultsSelector);
+            const rawRoot = document.querySelector(adapter.resultsSelector);
+            const root = SITE_KEY === 'google' ? (rawRoot?.id === 'rso' ? rawRoot : rawRoot?.querySelector('#rso') || rawRoot) : rawRoot;
             if (!root) return false;
 
             const { items } = this.bufferedPage;
@@ -951,12 +1051,15 @@ const polishedAiRoots = new WeakMap();
                 hydrateLazyImagesOnFlush(item);
                 if (SITE_KEY === 'bing') classifyBingCard(item, 99);
                 else if (SITE_KEY === 'baidu') { classifyBaiduCard(item, 99); }
+                else if (SITE_KEY === 'google') { classifyGoogleItem(item, false); }
                 frag.appendChild(item);
             });
 
             if (anchor && anchor.parentNode === root) root.insertBefore(frag, anchor);
             else root.appendChild(frag);
             if (SITE_KEY === 'baidu' && !isNativeMobilePage()) items.forEach(polishBaiduCard);
+            cleanResultLinks(root);
+            applyResultFilters();
 
             const bar = document.getElementById('nova-pager-bar');
             if (bar && bar.parentNode === root) root.appendChild(bar);
@@ -1008,7 +1111,7 @@ const polishedAiRoots = new WeakMap();
             this.seedInitialItems();
             this.nextUrl = this.resolveNextUrl(document, location.href);
 
-            if (this.nextUrl && SITE_KEY !== 'baidu') scheduleIdle(() => this.prefetchNext(false), 1400);
+            if (this.nextUrl && SITE_KEY === 'bing') scheduleIdle(() => this.prefetchNext(false), 1400);
 
             if (!this.scrollBound) {
                 this.scrollBound = true;
@@ -2421,79 +2524,81 @@ html.nova-site-google.nova-serp #searchform .NDnoQ {
 
 
 const bingTokenCSS = `
-html:is(.nova-site-bing, .nova-site-bing-mobile).nova-serp {
-            --hws: var(--nova-accent); --hps: var(--nova-accent); --xlf: var(--nova-accent); --kkh: var(--nova-accent);
-            --mny: var(--nova-accent); --prm: var(--nova-accent); --tdh: var(--nova-accent); --lvx: var(--nova-accent);
-            --xfj: var(--nova-accent); --tvc: var(--nova-accent); --txv: var(--nova-accent); --lyr: var(--nova-accent);
-            --kbh: var(--nova-accent); --hmd: var(--nova-accent); --bmc: var(--nova-accent); --rys: var(--nova-accent);
-            --jhy: var(--nova-accent); --bqd: var(--nova-accent); --sdd: var(--nova-accent); --llt: var(--nova-accent);
-            --pvr: var(--nova-accent); --hkl: var(--nova-accent); --scr: var(--nova-accent); --gqh: var(--nova-accent);
-            --hlm: var(--nova-accent); --tsv: var(--nova-accent); --dny: var(--nova-accent); --ybd: var(--nova-accent);
-            --qmh: var(--nova-accent); --bcb: var(--nova-accent); --mfd: var(--nova-accent); --hjw: var(--nova-accent);
-            --lgj: var(--nova-accent); --pqv: var(--nova-accent); --rdv: var(--nova-accent); --rwv: var(--nova-accent);
-            --dhy: var(--nova-accent);
-            --sjd: var(--nova-text); --tjd: var(--nova-text); --cjk: var(--nova-text);
-            --qhp: var(--nova-muted); --qyc: var(--nova-muted); --rnw: var(--nova-muted);
-            --rcg: var(--nova-card); --lpw: var(--nova-card); --ksd: var(--nova-card);
-            --xqh: var(--nova-inset); --pmy: var(--nova-inset); --tfl: var(--nova-inset);
-            --qxj: var(--nova-inset); --qsj: var(--nova-inset); --ycd: var(--nova-inset);
-            --rjy: var(--nova-inset); --tqw: var(--nova-inset); --gbh: var(--nova-inset);
-            --jvf: var(--nova-inset); --cardsbk: var(--nova-inset); --cardsbk2: var(--nova-inset);
-            --ctm: var(--nova-inset); --dbj: var(--nova-hover); --dpy: var(--nova-card); --vdl: var(--nova-inset);
-            --flh: var(--nova-hover); --jgm: var(--nova-hover); --mbk: var(--nova-inset);
-            --hvx: var(--nova-hover); --rsg: var(--nova-hover); --rwg: var(--nova-hover); --jhw: var(--nova-hover);
-            --pyy: var(--nova-hover); --vys: var(--nova-hover); --yxp: var(--nova-hover); --nbn: var(--nova-hover);
-            --whw: var(--nova-inset); --qvy: var(--nova-inset); --zfy: var(--nova-hover); --rcz: var(--nova-card);
-            --mgq: var(--nova-hover); --tps: var(--nova-hover); --qgj: var(--nova-hover);
-            --vyh: var(--nova-hover); --kky: var(--nova-hover); --fks: var(--nova-hover);
-            --trn: var(--nova-hover); --vnq: var(--nova-hover); --xyj: var(--nova-hover);
-            --wnd: var(--nova-hover); --cqv: var(--nova-hover); --dwm: var(--nova-hover);
-            --rjw: var(--nova-hover); --vnk: var(--nova-hover); --bwq: var(--nova-hover);
-            --hbw: var(--nova-card); --gnb: var(--nova-inset); --lyb: var(--nova-hover); --ycy: var(--nova-hover);
-            --ytg: var(--nova-hover); --clr: var(--nova-hover); --xdn: var(--nova-card);
-            --bqf: var(--nova-hover); --mjq: var(--nova-hover); --ryw: var(--nova-inset);
-            --tkn: var(--nova-hover); --vtb: var(--nova-hover); --wrq: var(--nova-hover); --bfl: var(--nova-hover);
-            --mcm: var(--nova-inset); --whq: var(--nova-hover); --vth: var(--nova-card); --ltq: var(--nova-hover);
-            --rbg: var(--nova-hover); --hpx: var(--nova-inset); --sqf: var(--nova-hover);
-            --qdm: var(--nova-hover); --xnx: var(--nova-hover); --wvb: var(--nova-hover); --qky: var(--nova-hover);
-            --tcx: var(--nova-hover); --xlq: var(--nova-hover); --bjj: var(--nova-hover); --fjw: var(--nova-hover);
-            --hvc: var(--nova-hover); --dbr: var(--nova-hover);
-            --lhm: var(--nova-hover); --cnc: var(--nova-hover);
-            --nmc: var(--nova-border); --wgc: var(--nova-border); --csv: var(--nova-border);
-        }
+html:is(.nova-site-bing, .nova-site-bing-mobile).nova-serp, html:is(.nova-site-bing, .nova-site-bing-mobile).nova-serp body {
+            --hws: var(--nova-accent) !important; --hps: var(--nova-accent) !important; --xlf: var(--nova-accent) !important; --kkh: var(--nova-accent) !important;
+            --mny: var(--nova-accent) !important; --prm: var(--nova-accent) !important; --tdh: var(--nova-accent) !important; --lvx: var(--nova-accent) !important;
+            --xfj: var(--nova-accent) !important; --tvc: var(--nova-accent) !important; --txv: var(--nova-accent) !important; --lyr: var(--nova-accent) !important;
+            --kbh: var(--nova-accent) !important; --hmd: var(--nova-accent) !important; --bmc: var(--nova-accent) !important; --rys: var(--nova-accent) !important;
+            --jhy: var(--nova-accent) !important; --bqd: var(--nova-accent) !important; --sdd: var(--nova-accent) !important; --llt: var(--nova-accent) !important;
+            --pvr: var(--nova-accent) !important; --hkl: var(--nova-accent) !important; --scr: var(--nova-accent) !important; --gqh: var(--nova-accent) !important;
+            --hlm: var(--nova-accent) !important; --tsv: var(--nova-accent) !important; --dny: var(--nova-accent) !important; --ybd: var(--nova-accent) !important;
+            --qmh: var(--nova-accent) !important; --bcb: var(--nova-accent) !important; --mfd: var(--nova-accent) !important; --hjw: var(--nova-accent) !important;
+            --lgj: var(--nova-accent) !important; --pqv: var(--nova-accent) !important; --rdv: var(--nova-accent) !important; --rwv: var(--nova-accent) !important;
+            --dhy: var(--nova-accent) !important;
+            --sjd: var(--nova-text) !important; --tjd: var(--nova-text) !important; --cjk: var(--nova-text) !important;
+            --qhp: var(--nova-muted) !important; --qyc: var(--nova-muted) !important; --rnw: var(--nova-muted) !important;
+            --rcg: var(--nova-card) !important; --lpw: var(--nova-card) !important; --ksd: var(--nova-card) !important;
+            --xqh: var(--nova-inset) !important; --pmy: var(--nova-inset) !important; --tfl: var(--nova-inset) !important;
+            --qxj: var(--nova-inset) !important; --qsj: var(--nova-inset) !important; --ycd: var(--nova-inset) !important;
+            --rjy: var(--nova-inset) !important; --tqw: var(--nova-inset) !important; --gbh: var(--nova-inset) !important;
+            --jvf: var(--nova-inset) !important; --cardsbk: var(--nova-inset) !important; --cardsbk2: var(--nova-inset) !important;
+            --ctm: var(--nova-inset) !important; --dbj: var(--nova-hover) !important; --dpy: var(--nova-card) !important; --vdl: var(--nova-inset) !important;
+            --flh: var(--nova-hover) !important; --jgm: var(--nova-hover) !important; --mbk: var(--nova-inset) !important;
+            --hvx: var(--nova-hover) !important; --rsg: var(--nova-hover) !important; --rwg: var(--nova-hover) !important; --jhw: var(--nova-hover) !important;
+            --pyy: var(--nova-hover) !important; --vys: var(--nova-hover) !important; --yxp: var(--nova-hover) !important; --nbn: var(--nova-hover) !important;
+            --whw: var(--nova-inset) !important; --qvy: var(--nova-inset) !important; --zfy: var(--nova-hover) !important; --rcz: var(--nova-card) !important;
+            --mgq: var(--nova-hover) !important; --tps: var(--nova-hover) !important; --qgj: var(--nova-hover) !important;
+            --vyh: var(--nova-hover) !important; --kky: var(--nova-hover) !important; --fks: var(--nova-hover) !important;
+            --trn: var(--nova-hover) !important; --vnq: var(--nova-hover) !important; --xyj: var(--nova-hover) !important;
+            --wnd: var(--nova-hover) !important; --cqv: var(--nova-hover) !important; --dwm: var(--nova-hover) !important;
+            --rjw: var(--nova-hover) !important; --vnk: var(--nova-hover) !important; --bwq: var(--nova-hover) !important;
+            --hbw: var(--nova-card) !important; --gnb: var(--nova-inset) !important; --lyb: var(--nova-hover) !important; --ycy: var(--nova-hover) !important;
+            --ytg: var(--nova-hover) !important; --clr: var(--nova-hover) !important; --xdn: var(--nova-card) !important;
+            --bqf: var(--nova-hover) !important; --mjq: var(--nova-hover) !important; --ryw: var(--nova-inset) !important;
+            --tkn: var(--nova-hover) !important; --vtb: var(--nova-hover) !important; --wrq: var(--nova-hover) !important; --bfl: var(--nova-hover) !important;
+            --mcm: var(--nova-inset) !important; --whq: var(--nova-hover) !important; --vth: var(--nova-card) !important; --ltq: var(--nova-hover) !important;
+            --rbg: var(--nova-hover) !important; --hpx: var(--nova-inset) !important; --sqf: var(--nova-hover) !important;
+            --qdm: var(--nova-hover) !important; --xnx: var(--nova-hover) !important; --wvb: var(--nova-hover) !important; --qky: var(--nova-hover) !important;
+            --tcx: var(--nova-hover) !important; --xlq: var(--nova-hover) !important; --bjj: var(--nova-hover) !important; --fjw: var(--nova-hover) !important;
+            --hvc: var(--nova-hover) !important; --dbr: var(--nova-hover) !important;
+            --lhm: var(--nova-hover) !important; --cnc: var(--nova-hover) !important;
+            --nmc: var(--nova-border) !important; --wgc: var(--nova-border) !important; --csv: var(--nova-border) !important;
+        
+            --rwk: transparent !important; --rtc: var(--nova-text) !important;
+}
 `;
 const googleTokenCSS = `
-html.nova-site-google.nova-serp {
-            --xhUGwc: var(--nova-card);
-            --cIehld: var(--nova-canvas);
-            --EpFNW: var(--nova-card);
-            --ZXiaGf: var(--nova-card);
-            --EoKObe: var(--nova-card);
-            --COEmY: var(--nova-text);
-            --YLNNHc: var(--nova-text);
-            --Xqboce: var(--nova-text);
-            --bbQxAb: var(--nova-muted);
-            --IXoxUe: var(--nova-muted);
-            --amnPwe: var(--nova-muted);
-            --JKqx2: var(--nova-accent);
-            --TMYS9: var(--nova-accent);
-            --TyVYld: var(--nova-accent);
-            --rrJJUc: var(--nova-accent);
-            --Nsm0ce: var(--nova-accent);
-            --XKMDxc: var(--nova-hover);
-            --aYn2S: var(--nova-hover);
-            --MV2sG: var(--nova-hover);
-            --Lm570b: var(--nova-hover);
-            --DEeStf: var(--nova-inset);
-            --TSWZIb: var(--nova-hover);
-            --BRLwE: var(--nova-hover);
-            --jwFC2e: var(--nova-hover);
-            --KIZPne: var(--nova-hover);
-            --xPpiM: var(--nova-text);
-            --mXZkqc: var(--nova-border);
-            --gS5jXb: var(--nova-border);
-            --Aqn7xd: var(--nova-border);
-            --ONhrGd: var(--nova-border);
+html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main, #rcnt, #center_col, #rhs, #botstuff) {
+            --xhUGwc: var(--nova-card) !important;
+            --cIehld: var(--nova-canvas) !important;
+            --EpFNW: var(--nova-card) !important;
+            --ZXiaGf: var(--nova-card) !important;
+            --EoKObe: var(--nova-card) !important;
+            --COEmY: var(--nova-text) !important;
+            --YLNNHc: var(--nova-text) !important;
+            --Xqboce: var(--nova-text) !important;
+            --bbQxAb: var(--nova-muted) !important;
+            --IXoxUe: var(--nova-muted) !important;
+            --amnPwe: var(--nova-muted) !important;
+            --JKqx2: var(--nova-accent) !important;
+            --TMYS9: var(--nova-accent) !important;
+            --TyVYld: var(--nova-accent) !important;
+            --rrJJUc: var(--nova-accent) !important;
+            --Nsm0ce: var(--nova-accent) !important;
+            --XKMDxc: var(--nova-hover) !important;
+            --aYn2S: var(--nova-hover) !important;
+            --MV2sG: var(--nova-hover) !important;
+            --Lm570b: var(--nova-hover) !important;
+            --DEeStf: var(--nova-inset) !important;
+            --TSWZIb: var(--nova-hover) !important;
+            --BRLwE: var(--nova-hover) !important;
+            --jwFC2e: var(--nova-hover) !important;
+            --KIZPne: var(--nova-hover) !important;
+            --xPpiM: var(--nova-text) !important;
+            --mXZkqc: var(--nova-border) !important;
+            --gS5jXb: var(--nova-border) !important;
+            --Aqn7xd: var(--nova-border) !important;
+            --ONhrGd: var(--nova-border) !important;
         }
 `;
 
@@ -2734,6 +2839,63 @@ html.nova-site-google.nova-serp {
     html.nova-site-bing.nova-serp body #b_results :is(.b_vidAns, .b_imgans, .acfImgAns, .b_ans) :is(.rel_ent, .rel_ent_w a, .b_slidebar a, .b_hList a) :is(span, div, p) {
         color: var(--nova-text) !important; background: transparent !important;
     }
+    /* Bing .b_vtl_deeplinks (.tptt var(--rwk) white bar) & #b_tween result-count box cleanup on cold light-HTML load. */
+    html.nova-site-bing.nova-serp body #b_results :is(.b_tpcn, .b_tpcn .tilk, .b_tpcn .tptxt, .b_tpcn .tptt, .b_tpcn .tpmeta, .b_tpcn .b_attribution, .b_vtl_deeplinks .b_tpcn .tptt),
+    html.nova-site-bing.nova-serp body :is(#b_tween, #b_tween_searchResults, #b_tween .sb_count, #b_tween .b_rc_gb_main, #b_tween .b_rc_gb_sub, #b_tween > span, #b_tween > div:not(.b_dropdown)) {
+        background: transparent !important;
+        background-color: transparent !important;
+        box-shadow: none !important;
+    }
+    /* Google AI Overview cold-start resilience: override light-HTML server variables (--m3c*, citation pills, code, source cards) before Client-Hints refresh. */
+    html.nova-site-google.nova-serp :is(body, #eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone, .M8OgIe, .LT6XE, .WaaZC, [data-subtree], [style*="--m3c"]) {
+        --xhUGwc: var(--nova-hero) !important;
+        --V9ysqf: var(--nova-hero) !important;
+        --m3c1: var(--nova-accent) !important;
+        --m3c2: transparent !important;
+        --m3c3: var(--nova-hero) !important;
+        --m3c5: var(--nova-inset) !important;
+        --m3c6: var(--nova-hover) !important;
+        --m3c7: var(--nova-hover) !important;
+        --m3c9: var(--nova-text) !important;
+        --m3c10: var(--nova-muted) !important;
+        --m3c11: var(--nova-text) !important;
+        --m3c12: var(--nova-accent) !important;
+        --m3c13: transparent !important;
+        --m3c14: var(--nova-text) !important;
+        --m3c15: var(--nova-accent) !important;
+        --m3c16: var(--nova-muted) !important;
+        --m3c17: transparent !important;
+        --m3c19: var(--nova-hover) !important;
+        --m3c20: var(--nova-hover) !important;
+        --m3c21: transparent !important;
+        --m3c22: rgba(var(--nova-accent-rgb), 0.16) !important;
+        --m3c23: var(--nova-visited) !important;
+        --Yi4Nb: transparent !important;
+    }
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(p, li, ul, ol, h1, h2, h3, h4, b, strong, .WaaZC, .rPeykc, [data-huuid]) {
+        color: var(--nova-text) !important;
+    }
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(mark, .mark, .P8ujBc, .uceeHb) {
+        color: var(--nova-text) !important;
+        background-color: rgba(var(--nova-accent-rgb), 0.16) !important;
+        border-radius: 4px !important;
+    }
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(code, pre, kbd) {
+        color: var(--nova-text) !important;
+        background-color: var(--nova-hover) !important;
+        border-radius: 6px !important;
+    }
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(button, [role="button"], .niO4u, .hor8Kd, .BMFIwc, .ofHStc, .cHaqb) {
+        background-color: var(--nova-hover) !important;
+        color: var(--nova-text) !important;
+        border-color: var(--nova-card-line) !important;
+    }
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(button, [role="button"], .niO4u, .hor8Kd, .BMFIwc, .ofHStc, .cHaqb) * {
+        color: var(--nova-text) !important;
+    }
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(.nova-ai-inset-card, aside, ul > li:has(a[href])) a {
+        color: var(--nova-text) !important;
+    }
     html.nova-serp #nova-panel {
         background: var(--nova-card);
         border: 1px solid var(--nova-card-line);
@@ -2935,7 +3097,7 @@ html.nova-site-google.nova-serp {
     html.nova-site-bing.nova-serp.nova-wide body #b_context:not(.nova-kp-open),
     html.nova-site-baidu.nova-serp.nova-wide body #content_right,
     html.nova-site-google.nova-serp.nova-wide body #rhs:not(.nova-kp-open) { display: none !important; }
-    #nova-kp-toggle-wrap { display: none; margin: 0 0 14px; }
+    #nova-kp-toggle-wrap { display: none; margin: 0 0 14px; grid-column: 1 / -1 !important; flex: 0 0 100% !important; }
     html.nova-serp.nova-has-kp:is(.nova-wide, .nova-mobile) #nova-kp-toggle-wrap { display: flex; justify-content: flex-end; }
     #nova-kp-toggle {
         font: 500 13px/1.4 var(--nova-font); color: var(--nova-text); background: var(--nova-card);
@@ -3535,10 +3697,516 @@ html.nova-site-google.nova-serp {
         html.nova-serp.nova-site-bing-mobile #b_header .b_searchboxForm { background: Field !important; border-color: ButtonText !important; }
     }
     `;
+
+    // Search engine UX enhancements:
+    // 1. Direct Clean URLs (Bing /ck/a Base64URL decode, Google /url & rwt strip, Baidu mu upgrade)
+    // 2. Quick Engine Switcher + Unified Time Range Filter (#nova-quickbar)
+    // 3. Ad & Noise Cleanup + Custom Domain Blocker (with subtle hover-only card mute button)
+    // 4. Keyboard SERP Navigation (j / k / / / Enter / O / n / p + Alt+1/2/3 engine jump)
+
+    function decodeBingTrackingUrl(href) {
+        if (!href || !href.includes('/ck/a')) return null;
+        try {
+            const u = new URL(href, location.origin).searchParams.get('u') || '';
+            if (!u.startsWith('a1')) return null;
+            const b64 = u.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+            const padded = b64 + '==='.slice((b64.length + 3) % 4);
+            const bin = atob(padded);
+            const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+            const decoded = new TextDecoder('utf-8').decode(bytes);
+            return /^https?:\/\//i.test(decoded) ? decoded : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function decodeGoogleRedirectUrl(href) {
+        if (!href) return null;
+        try {
+            const u = new URL(href, location.origin);
+            if (u.pathname !== '/url') return null;
+            const target = u.searchParams.get('q') || u.searchParams.get('url') || '';
+            return /^https?:\/\//i.test(target) ? target : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function guardGoogleAnchor(a) {
+        if (a.dataset.novaDirectGuarded === '1') return;
+        a.dataset.novaDirectGuarded = '1';
+        a.removeAttribute('ping');
+        a.removeAttribute('data-jsarwt');
+        if (a.hasAttribute('onmousedown') && /rwt\s*\(/.test(a.getAttribute('onmousedown') || '')) {
+            a.removeAttribute('onmousedown');
+        }
+    }
+
+    function cleanResultLinks(scope = document) {
+        if (!state.directLinks || !document.documentElement.classList.contains('nova-serp')) return;
+        const root = scope.querySelector?.(adapter.resultsSelector) || scope;
+        if (!root?.querySelectorAll) return;
+
+        if (SITE_KEY === 'bing') {
+            root.querySelectorAll('a[href*="/ck/a"]').forEach(a => {
+                const clean = decodeBingTrackingUrl(a.getAttribute('href'));
+                if (clean) {
+                    a.setAttribute('href', clean);
+                    a.setAttribute('rel', 'noopener noreferrer');
+                }
+            });
+        } else if (SITE_KEY === 'google') {
+            root.querySelectorAll('a[href]').forEach(a => {
+                const clean = decodeGoogleRedirectUrl(a.getAttribute('href'));
+                if (clean) {
+                    a.setAttribute('href', clean);
+                    a.setAttribute('rel', 'noopener noreferrer');
+                }
+                if (/^https?:\/\//i.test(a.href) && !a.href.includes(location.hostname)) {
+                    guardGoogleAnchor(a);
+                }
+            });
+        } else if (SITE_KEY === 'baidu') {
+            root.querySelectorAll('.nova-bd-card[mu], .c-container[mu]').forEach(card => {
+                const mu = (card.getAttribute('mu') || '').trim();
+                if (!/^https?:\/\//i.test(mu) || /baidu\.com\/(?:s\?|link\?)/i.test(mu)) return;
+                const titleLink = card.querySelector('h3 a[href*="baidu.com/link"], .c-title a[href*="baidu.com/link"], a[href*="baidu.com/link"]');
+                if (titleLink) {
+                    titleLink.setAttribute('href', mu);
+                    titleLink.setAttribute('rel', 'noopener noreferrer');
+                }
+            });
+        }
+    }
+
+    function getCardPrimaryAnchor(card) {
+        if (SITE_KEY === 'bing') return card.querySelector('h2 a[href]');
+        if (SITE_KEY === 'baidu') return card.querySelector('h3 a[href], .c-title a[href]');
+        return card.querySelector('a[href]:has(h3)') || card.querySelector('h3')?.closest('a[href]') || card.querySelector('.yuRUbf a[href]');
+    }
+
+    function extractCardDomain(card) {
+        const a = getCardPrimaryAnchor(card);
+        const candidates = [
+            card.getAttribute?.('mu'),
+            a?.getAttribute('href')
+        ];
+        for (const raw of candidates) {
+            if (!raw || !/^https?:\/\//i.test(raw)) continue;
+            try {
+                const h = new URL(raw).hostname.toLowerCase().replace(/^www\./, '');
+                if (h && !/^(?:www\.)?(?:bing|baidu|google)\./.test(h)) return h;
+            } catch {}
+        }
+        const citeText = (card.querySelector('cite, .c-showurl, .cosc-source-text, .VuuXrf')?.textContent || '').trim();
+        const m = citeText.match(/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i);
+        return m ? m[1].toLowerCase().replace(/^www\./, '') : '';
+    }
+
+    function isDomainBlocked(domain) {
+        if (!domain || !state.blockedDomains.length) return false;
+        return state.blockedDomains.some(rule => domain === rule || domain.endsWith('.' + rule));
+    }
+
+    function getOrganicCards() {
+        const root = document.querySelector(adapter.resultsSelector);
+        if (!root) return [];
+        if (SITE_KEY === 'bing') return [...root.querySelectorAll(':scope > li.b_algo, :scope > li.b_ans:not(:empty)')];
+        if (SITE_KEY === 'baidu') return [...root.querySelectorAll('.nova-bd-card')];
+        return [...root.querySelectorAll('.nova-g-card')];
+    }
+
+    let lastBlockedCount = 0;
+
+    function applyResultFilters() {
+        if (!document.documentElement.classList.contains('nova-serp')) return;
+        const cards = getOrganicCards();
+        let blocked = 0;
+        for (const card of cards) {
+            if (card.classList.contains('nova-g-ai') || card.classList.contains('b_ans')) continue;
+            const domain = extractCardDomain(card);
+            if (!domain) continue;
+            card.dataset.novaDomain = domain;
+            const hide = isDomainBlocked(domain);
+            card.classList.toggle('nova-domain-blocked', hide);
+            if (hide) blocked++;
+            if (!isPhoneViewport() && !card.querySelector('.nova-card-block-btn')) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'nova-card-block-btn';
+                btn.title = `屏蔽 ${domain} 的搜索结果`;
+                btn.setAttribute('aria-label', `屏蔽域名 ${domain}`);
+                btn.textContent = '×';
+                btn.addEventListener('click', ev => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const d = card.dataset.novaDomain;
+                    if (d && !state.blockedDomains.includes(d)) {
+                        state.blockedDomains = normalizeDomainList([...state.blockedDomains, d]);
+                        savePreferences();
+                        applyResultFilters();
+                        updateControls();
+                    }
+                });
+                card.appendChild(btn);
+            }
+        }
+        lastBlockedCount = blocked;
+        const note = document.getElementById('nova-block-note');
+        if (note) {
+            note.textContent = state.blockedDomains.length
+                ? `已配置 ${state.blockedDomains.length} 个屏蔽域名 · 本页隐藏 ${blocked} 条`
+                : '悬停结果卡片右上角点 × 可一键屏蔽内容农场域名。';
+        }
+    }
+
+    function getLiveSearchQuery() {
+        const input = SITE_KEY === 'bing'
+            ? document.querySelector('#sb_form_q, #b_header input[name="q"], #b_header .b_searchbox')
+            : SITE_KEY === 'baidu'
+            ? document.querySelector('#kw, #head textarea, #page-hd input[name="word"]')
+            : document.querySelector('#searchform textarea[name="q"], #searchform input[name="q"], input[name="q"]');
+        const live = (input?.value || '').trim();
+        if (live) return live;
+        try {
+            const sp = new URLSearchParams(location.search);
+            return (sp.get('q') || sp.get('wd') || sp.get('word') || '').trim();
+        } catch {
+            return '';
+        }
+    }
+
+    function buildEngineSwitchUrl(target, rawQuery) {
+        const cleanQ = rawQuery.replace(/\s*\bsite:\S+/gi, '').trim() || rawQuery;
+        const q = encodeURIComponent(rawQuery);
+        const cq = encodeURIComponent(cleanQ);
+        switch (target) {
+            case 'bing': return `https://www.bing.com/search?q=${q}`;
+            case 'baidu': return `https://www.baidu.com/s?wd=${q}`;
+            case 'google': return `https://www.google.com/search?q=${q}`;
+            case 'github': return `https://github.com/search?q=${cq}&type=repositories`;
+            case 'zhihu': return SITE_KEY === 'baidu'
+                ? `https://www.bing.com/search?q=${encodeURIComponent(cleanQ + ' site:zhihu.com')}`
+                : `${location.origin}${SITE_KEY === 'bing' ? '/search?q=' : '/search?q='}${encodeURIComponent(cleanQ + ' site:zhihu.com')}`;
+            case 'bilibili': return `https://search.bilibili.com/all?keyword=${cq}`;
+            case 'reddit': return `https://www.google.com/search?q=${encodeURIComponent(cleanQ + ' site:reddit.com')}`;
+            default: return location.href;
+        }
+    }
+
+    function detectCurrentTimeRange() {
+        const sp = new URLSearchParams(location.search);
+        if (SITE_KEY === 'google') {
+            const m = (sp.get('tbs') || '').match(/qdr:([dwmy])/i);
+            return m ? m[1].toLowerCase() : 'all';
+        }
+        if (SITE_KEY === 'bing') {
+            const f = sp.get('filters') || '';
+            if (f.includes('"ez1"')) return 'd';
+            if (f.includes('"ez2"')) return 'w';
+            if (f.includes('"ez3"')) return 'm';
+            if (f.includes('"ez5_')) return 'y';
+            return 'all';
+        }
+        if (SITE_KEY === 'baidu') {
+            const gpc = sp.get('gpc') || '';
+            const m = gpc.match(/stf=(\d+),(\d+)/);
+            if (!m) return 'all';
+            const days = (Number(m[2]) - Number(m[1])) / 86400;
+            if (days <= 2) return 'd';
+            if (days <= 9) return 'w';
+            if (days <= 35) return 'm';
+            return 'y';
+        }
+        return 'all';
+    }
+
+    function buildTimeFilterUrl(range) {
+        const u = new URL(location.href);
+        const sp = u.searchParams;
+        sp.delete('first'); sp.delete('pn'); sp.delete('start');
+        if (SITE_KEY === 'google') {
+            if (range === 'all') sp.delete('tbs');
+            else sp.set('tbs', `qdr:${range}`);
+        } else if (SITE_KEY === 'bing') {
+            if (range === 'all') sp.delete('filters');
+            else if (range === 'd') sp.set('filters', 'ex1:"ez1"');
+            else if (range === 'w') sp.set('filters', 'ex1:"ez2"');
+            else if (range === 'm') sp.set('filters', 'ex1:"ez3"');
+            else if (range === 'y') {
+                const today = Math.floor(Date.now() / 86400000);
+                sp.set('filters', `ex1:"ez5_${today - 365}_${today}"`);
+            }
+        } else if (SITE_KEY === 'baidu') {
+            if (range === 'all') sp.delete('gpc');
+            else {
+                const now = Math.floor(Date.now() / 1000);
+                const secs = range === 'd' ? 86400 : range === 'w' ? 604800 : range === 'm' ? 2592000 : 31536000;
+                sp.set('gpc', `stf=${now - secs},${now}|stftype=1`);
+            }
+        }
+        return u.href;
+    }
+
+    function syncQuickBar() {
+        const existing = document.getElementById('nova-quickbar');
+        const serp = document.documentElement.classList.contains('nova-serp');
+        if (!serp || !state.quickBar || isNativeMobilePage()) {
+            existing?.remove();
+            return;
+        }
+        const host = SITE_KEY === 'bing'
+            ? document.querySelector('#b_content')
+            : SITE_KEY === 'baidu'
+            ? document.querySelector('#container')
+            : document.querySelector('#rcnt');
+        if (!host) return;
+
+        let bar = existing;
+        if (!bar) {
+            bar = document.createElement('nav');
+            bar.id = 'nova-quickbar';
+            bar.setAttribute('aria-label', '快捷引擎切换与时间筛选');
+            bar.innerHTML = `
+                <div class="nova-qb-group" role="group" aria-label="切换搜索引擎">
+                    <span class="nova-qb-label">引擎</span>
+                    <button type="button" data-engine="google" title="切换到 Google 搜索 (Alt+3)">Google</button>
+                    <button type="button" data-engine="bing" title="切换到 Bing 搜索 (Alt+1)">Bing</button>
+                    <button type="button" data-engine="baidu" title="切换到百度搜索 (Alt+2)">百度</button>
+                    <span class="nova-qb-sep" aria-hidden="true"></span>
+                    <button type="button" data-engine="github" title="在 GitHub 搜索此词">GitHub</button>
+                    <button type="button" data-engine="zhihu" title="限定知乎搜索 (site:zhihu.com)">知乎</button>
+                    <button type="button" data-engine="bilibili" title="在哔哩哔哩搜索此词">B站</button>
+                    <button type="button" data-engine="reddit" title="限定 Reddit 搜索 (site:reddit.com)">Reddit</button>
+                </div>
+                <div class="nova-qb-group" role="group" aria-label="时间范围筛选">
+                    <span class="nova-qb-label">时间</span>
+                    <button type="button" data-time="all">不限</button>
+                    <button type="button" data-time="d">24小时</button>
+                    <button type="button" data-time="w">一周</button>
+                    <button type="button" data-time="m">一月</button>
+                    <button type="button" data-time="y">一年</button>
+                </div>`;
+            bar.addEventListener('click', ev => {
+                const btn = ev.target.closest('button');
+                if (!btn) return;
+                if (btn.dataset.engine) {
+                    const target = btn.dataset.engine;
+                    if (target === SITE_KEY) return;
+                    const url = buildEngineSwitchUrl(target, getLiveSearchQuery());
+                    if (ev.ctrlKey || ev.metaKey || ev.shiftKey) window.open(url, '_blank', 'noopener');
+                    else location.href = url;
+                } else if (btn.dataset.time) {
+                    location.href = buildTimeFilterUrl(btn.dataset.time);
+                }
+            });
+            host.prepend(bar);
+        } else if (bar.parentElement !== host) {
+            host.prepend(bar);
+        }
+
+        const activeTime = detectCurrentTimeRange();
+        bar.querySelectorAll('button[data-engine]').forEach(b => {
+            const current = b.dataset.engine === SITE_KEY;
+            b.classList.toggle('is-active', current);
+            b.setAttribute('aria-pressed', String(current));
+        });
+        bar.querySelectorAll('button[data-time]').forEach(b => {
+            const current = b.dataset.time === activeTime;
+            b.classList.toggle('is-active', current);
+            b.setAttribute('aria-pressed', String(current));
+        });
+    }
+
+    let kbFocusedCard = null;
+
+    function setKbFocusCard(card) {
+        if (kbFocusedCard && kbFocusedCard !== card) kbFocusedCard.classList.remove('nova-kb-focus');
+        kbFocusedCard = card || null;
+        if (kbFocusedCard) {
+            kbFocusedCard.classList.add('nova-kb-focus');
+            kbFocusedCard.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+        }
+    }
+
+    function focusSearchInput() {
+        const input = SITE_KEY === 'bing'
+            ? document.querySelector('#sb_form_q, #b_header input[name="q"], #b_header .b_searchbox')
+            : SITE_KEY === 'baidu'
+            ? document.querySelector('#kw, #head textarea, #page-hd input[name="word"]')
+            : document.querySelector('#searchform textarea[name="q"], #searchform input[name="q"], input[name="q"]');
+        if (!input) return false;
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        input.focus();
+        try {
+            const len = input.value?.length || 0;
+            input.setSelectionRange?.(len, len);
+        } catch {}
+        return true;
+    }
+
+    function handleSerpHotkeys(event) {
+        if (!document.documentElement.classList.contains('nova-serp')) return;
+        const panel = document.getElementById('nova-panel');
+        if (panel && !panel.hidden) return;
+
+        // Alt+1 / Alt+2 / Alt+3 quick engine jump works even from search box!
+        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+            const map = { Digit1: 'bing', Digit2: 'baidu', Digit3: 'google' };
+            const target = map[event.code];
+            if (target && target !== SITE_KEY) {
+                event.preventDefault();
+                location.href = buildEngineSwitchUrl(target, getLiveSearchQuery());
+                return;
+            }
+        }
+
+        if (!state.vimNav || event.ctrlKey || event.altKey || event.metaKey) return;
+        const editing = event.target?.closest?.('input, textarea, select, [contenteditable="true"]');
+        if (editing) return;
+
+        if (event.key === '/') {
+            if (focusSearchInput()) event.preventDefault();
+            return;
+        }
+
+        const visibleCards = getOrganicCards().filter(c => !c.classList.contains('nova-domain-blocked') && c.offsetParent !== null);
+        if (!visibleCards.length) return;
+
+        if (event.key === 'j' || event.key === 'k') {
+            event.preventDefault();
+            const curIdx = kbFocusedCard ? visibleCards.indexOf(kbFocusedCard) : -1;
+            const nextIdx = event.key === 'j'
+                ? (curIdx < visibleCards.length - 1 ? curIdx + 1 : 0)
+                : (curIdx > 0 ? curIdx - 1 : visibleCards.length - 1);
+            setKbFocusCard(visibleCards[nextIdx]);
+            return;
+        }
+
+        if ((event.key === 'Enter' || event.key === 'o' || event.key === 'O') && kbFocusedCard && document.body.contains(kbFocusedCard)) {
+            if (event.target?.closest?.('a, button')) return;
+            const link = getCardPrimaryAnchor(kbFocusedCard);
+            if (link?.href) {
+                event.preventDefault();
+                if (event.shiftKey || event.key === 'O') window.open(link.href, '_blank', 'noopener');
+                else link.click();
+            }
+            return;
+        }
+
+        if (event.key === 'n' && !event.shiftKey) {
+            const pagerBtn = document.getElementById('nova-pager-btn');
+            if (pagerBtn && pagerBtn.offsetParent !== null && !pagerBtn.disabled) {
+                event.preventDefault();
+                pagerBtn.click();
+                return;
+            }
+            const nextLink = adapter.preloader?.findNextLink?.(document) || document.querySelector('a#pnnext[href], a.sb_pagN[href]');
+            if (nextLink?.href) {
+                event.preventDefault();
+                location.href = nextLink.href;
+            }
+        }
+    }
+
+    const enhancementsCSS = `
+    /* Ad & sponsored block cleanup when cleanAds is enabled. */
+    html.nova-serp.nova-clean-ads :is(
+        #b_results > li.b_ad,
+        #b_pole .b_ad,
+        #b_context > li.b_ad,
+        #tads, #bottomads, #tadsb, [data-text-ad],
+        #content_left > div[cmatchid],
+        #content_left .ec_tuiguang_pplink
+    ),
+    html.nova-serp .nova-domain-blocked {
+        display: none !important;
+    }
+
+    /* Quick Engine Switcher & Time Range Filter bar (#nova-quickbar). */
+    #nova-quickbar {
+        grid-column: 1 / -1 !important; flex: 0 0 100% !important;
+        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+        gap: 8px 14px; width: 100%; max-width: 100%; margin: 0 0 16px; padding: 0;
+        box-sizing: border-box; font: 500 12.5px/1.4 var(--nova-font);
+    }
+    #nova-quickbar .nova-qb-group {
+        display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap;
+        max-width: 100%; overflow-x: auto; scrollbar-width: none; padding: 3px 5px;
+        background: var(--nova-card); border: 1px solid var(--nova-card-line);
+        border-radius: var(--nova-radius-pill); box-shadow: var(--nova-shadow-card);
+    }
+    #nova-quickbar .nova-qb-group::-webkit-scrollbar { display: none; }
+    #nova-quickbar .nova-qb-label {
+        color: var(--nova-muted); font-size: 11.5px; padding: 0 6px 0 8px; user-select: none; flex-shrink: 0;
+    }
+    #nova-quickbar .nova-qb-sep {
+        width: 1px; height: 14px; background: var(--nova-card-line); margin: 0 2px; flex-shrink: 0;
+    }
+    #nova-quickbar button {
+        appearance: none; border: 1px solid transparent; background: transparent;
+        color: var(--nova-muted); font: 500 12.5px/1 var(--nova-font);
+        height: 28px; padding: 0 11px; border-radius: var(--nova-radius-pill);
+        cursor: pointer; white-space: nowrap; flex-shrink: 0;
+        transition: background-color 140ms, color 140ms, border-color 140ms;
+    }
+    #nova-quickbar button:hover {
+        background: var(--nova-hover); color: var(--nova-text);
+    }
+    #nova-quickbar button.is-active {
+        background: var(--nova-accent-soft); color: var(--nova-on-accent-soft);
+        border-color: rgba(var(--nova-accent-rgb), 0.38); font-weight: 600;
+    }
+    @media (pointer: coarse) {
+        #nova-quickbar button { min-height: 36px; padding: 0 12px; font-size: 13px; }
+    }
+
+    /* Subtle hover-only domain block button on top-right of result cards. */
+    html.nova-serp :is(#b_results > li.b_algo, #content_left .nova-bd-card, .nova-g-card) {
+        position: relative !important;
+    }
+    .nova-card-block-btn {
+        position: absolute; top: 10px; right: 10px; z-index: 5;
+        width: 24px; height: 24px; padding: 0; border: 1px solid transparent;
+        border-radius: var(--nova-radius-pill); background: transparent;
+        color: var(--nova-muted); font: 500 15px/1 var(--nova-font);
+        display: grid; place-items: center; cursor: pointer;
+        opacity: 0; pointer-events: none;
+        transition: opacity 140ms, background-color 140ms, color 140ms;
+    }
+    html.nova-serp :is(#b_results > li.b_algo:hover, #content_left .nova-bd-card:hover, .nova-g-card:hover, .nova-kb-focus) > .nova-card-block-btn {
+        opacity: 0.55; pointer-events: auto;
+    }
+    .nova-card-block-btn:hover, .nova-card-block-btn:focus-visible {
+        opacity: 1 !important; pointer-events: auto;
+        background: var(--nova-hover); color: var(--nova-text); border-color: var(--nova-card-line);
+    }
+
+    /* Keyboard j/k active focus shares the exact Nova warm gradient border glow! */
+    html.nova-serp body :is(#b_results > li.nova-kb-focus, #content_left .nova-bd-card.nova-kb-focus, .nova-g-card.nova-kb-focus) {
+        background: linear-gradient(var(--nova-card), var(--nova-card)) padding-box,
+                    var(--nova-glow-border) border-box !important;
+        border-color: transparent !important;
+        box-shadow: var(--nova-shadow-hover) !important;
+    }
+
+    #nova-panel textarea {
+        width: 100%; min-height: 64px; max-height: 140px; resize: vertical;
+        padding: 8px 10px; border: 1px solid var(--nova-border);
+        border-radius: var(--nova-radius-control); background: var(--nova-inset);
+        color: var(--nova-text); font: 12.5px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    #nova-panel details {
+        margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--nova-card-line);
+    }
+    #nova-panel summary {
+        cursor: pointer; font-weight: 600; color: var(--nova-text); padding: 4px 0; user-select: none;
+    }
+    `;
     const siteSpecificCSS = SITE_KEY === 'bing' ? bingCSS : SITE_KEY === 'baidu' ? baiduCSS : googleCSS;
     const siteTokenCSS = SITE_KEY === 'bing' ? bingTokenCSS : SITE_KEY === 'google' ? googleTokenCSS : '';
     const extraSiteCSS = SITE_KEY === 'baidu' ? baiduRepairCSS : SITE_KEY === 'bing' ? bingMobileCSS : '';
-    mountStyle('search-nova-styles', [themeCSS, siteTokenCSS, siteSpecificCSS, novaChromeCSS, responsiveCSS, layoutCSS, mobileCSS, extraSiteCSS].filter(Boolean).join('\n'));
+    mountStyle('search-nova-styles', [themeCSS, siteTokenCSS, siteSpecificCSS, novaChromeCSS, responsiveCSS, layoutCSS, mobileCSS, extraSiteCSS, enhancementsCSS].filter(Boolean).join('\n'));
     renderTheme();
     syncPageModeClasses();
 
@@ -3546,7 +4214,7 @@ html.nova-site-google.nova-serp {
     const originalPagerEnabled = adapter.preloader.enabled;
 
     function syncPagerPreference() {
-        adapter.preloader.enabled = originalPagerEnabled && state.autoPager && adapter.isSerp();
+        adapter.preloader.enabled = originalPagerEnabled && state.autoPager && adapter.isSerp() && !isNativeMobilePage();
         preloader.reset();
         if (adapter.preloader.enabled) preloader.armForCurrentPage();
         else document.querySelector('[data-nova-owned-pager-guard]')?.remove();
@@ -3569,11 +4237,26 @@ html.nova-site-google.nova-serp {
         panel.querySelector('#nova-accent').value = state.accent;
         panel.querySelector('#nova-layout').value = state.layout;
         panel.querySelector('#nova-compact').checked = state.compact;
-        panel.querySelector('#nova-autopager').checked = state.autoPager && originalPagerEnabled;
-        panel.querySelector('#nova-autopager').disabled = !originalPagerEnabled;
-        panel.querySelector('#nova-pager-note').textContent = isNativeMobilePage() ? '手机版保留网站自己的加载／分页，不额外预取下一页。' : SITE_KEY === 'google'
-            ? 'Google 保留原生分页；也可继续使用原有翻页脚本。'
-            : '保留原生分页；关闭后停止额外请求下一页。';
+        const canPage = originalPagerEnabled && !isNativeMobilePage();
+        panel.querySelector('#nova-autopager').checked = state.autoPager && canPage;
+        panel.querySelector('#nova-autopager').disabled = !canPage;
+        panel.querySelector('#nova-quickbar-toggle').checked = state.quickBar;
+        panel.querySelector('#nova-directlinks').checked = state.directLinks;
+        panel.querySelector('#nova-vimnav').checked = state.vimNav;
+        panel.querySelector('#nova-cleanads').checked = state.cleanAds;
+        const domainBox = panel.querySelector('#nova-blocked-domains');
+        if (domainBox && document.activeElement !== domainBox) {
+            domainBox.value = state.blockedDomains.join('\n');
+        }
+        panel.querySelector('#nova-pager-note').textContent = isNativeMobilePage()
+            ? '手机版保留网站自己的加载／分页，不额外预取下一页。'
+            : '保留原生分页；滚动到底部平滑续接下一页，触发验证时自动熔断。';
+        const blockNote = panel.querySelector('#nova-block-note');
+        if (blockNote) {
+            blockNote.textContent = state.blockedDomains.length
+                ? `已配置 ${state.blockedDomains.length} 个屏蔽域名 · 本页隐藏 ${lastBlockedCount} 条`
+                : '悬停卡片右上角点 × 或在上方每行填一个域名（如 csdn.net）。';
+        }
         syncLayoutState();
     }
 
@@ -3581,7 +4264,7 @@ html.nova-site-google.nova-serp {
         if (!document.body || document.getElementById('nova-fab')) return;
         const fab = document.createElement('button');
         fab.id = 'nova-fab'; fab.type = 'button';
-        fab.title = '搜索页外观 · Alt+Shift+N';
+        fab.title = '搜索页外观与增强 · Alt+Shift+N';
         fab.setAttribute('aria-label', '搜索页外观设置');
         fab.setAttribute('aria-expanded', 'false');
         fab.setAttribute('aria-controls', 'nova-panel');
@@ -3593,7 +4276,7 @@ html.nova-site-google.nova-serp {
         panel.setAttribute('aria-modal', 'true');
         panel.setAttribute('aria-labelledby', 'nova-title');
         panel.innerHTML = `
-            <header><div><h2 id="nova-title">搜索页外观</h2><small>Nova · ${adapter.label} · 1.3.5</small></div><button type="button" id="nova-close" aria-label="关闭设置">×</button></header>
+            <header><div><h2 id="nova-title">搜索页外观与增强</h2><small>Nova · ${adapter.label} · 1.4.0</small></div><button type="button" id="nova-close" aria-label="关闭设置">×</button></header>
             <label class="nova-field" for="nova-mode">外观<select id="nova-mode"><option value="auto">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
             <label class="nova-field" for="nova-accent">强调色<select id="nova-accent"><option value="violet">Nova 紫</option><option value="blue">Firefox 蓝</option></select></label>
             <label class="nova-field" for="nova-layout">结果布局<select id="nova-layout"><option value="auto">跟随 AC／默认双列</option><option value="single">单列</option><option value="double">双列</option></select></label>
@@ -3601,6 +4284,12 @@ html.nova-site-google.nova-serp {
             <label class="nova-toggle" for="nova-compact"><span>紧凑间距</span><input id="nova-compact" type="checkbox"></label>
             <label class="nova-toggle" for="nova-autopager"><span>连续加载下一页</span><input id="nova-autopager" type="checkbox"></label>
             <p class="nova-note" id="nova-pager-note"></p>
+            <label class="nova-toggle" for="nova-quickbar-toggle"><span>快捷引擎切换与时间栏</span><input id="nova-quickbar-toggle" type="checkbox"></label>
+            <label class="nova-toggle" for="nova-directlinks"><span>链接直连去重定向</span><input id="nova-directlinks" type="checkbox"></label>
+            <label class="nova-toggle" for="nova-vimnav"><span>快捷键导航 (j/k / Enter)</span><input id="nova-vimnav" type="checkbox"></label>
+            <label class="nova-toggle" for="nova-cleanads"><span>净化赞助广告卡片</span><input id="nova-cleanads" type="checkbox"></label>
+            <label class="nova-field" for="nova-blocked-domains">屏蔽站点域名（每行一个）<textarea id="nova-blocked-domains" rows="3" placeholder="example.com&#10;spam-site.org"></textarea></label>
+            <p class="nova-note" id="nova-block-note"></p>
             <footer><button type="button" id="nova-reset">恢复默认</button></footer>`;
         document.body.append(fab, panel);
         fab.addEventListener('click', () => setPanelOpen(panel.hidden));
@@ -3612,17 +4301,26 @@ html.nova-site-google.nova-serp {
             if (input.id === 'nova-layout') state.layout = input.value;
             if (input.id === 'nova-compact') state.compact = input.checked;
             if (input.id === 'nova-autopager') { state.autoPager = input.checked; syncPagerPreference(); }
+            if (input.id === 'nova-quickbar-toggle') { state.quickBar = input.checked; syncQuickBar(); }
+            if (input.id === 'nova-directlinks') { state.directLinks = input.checked; if (state.directLinks) cleanResultLinks(); }
+            if (input.id === 'nova-vimnav') { state.vimNav = input.checked; if (!state.vimNav) setKbFocusCard(null); }
+            if (input.id === 'nova-cleanads') state.cleanAds = input.checked;
+            if (input.id === 'nova-blocked-domains') {
+                state.blockedDomains = normalizeDomainList(input.value.split(/[\r\n,;]+/));
+                applyResultFilters();
+            }
             savePreferences(); renderTheme();
         });
         panel.querySelector('#nova-reset').addEventListener('click', () => {
-            Object.assign(state, DEFAULTS); savePreferences(); syncPagerPreference(); renderTheme();
+            Object.assign(state, { ...DEFAULTS, blockedDomains: [] });
+            savePreferences(); syncPagerPreference(); syncQuickBar(); applyResultFilters(); renderTheme();
         });
         document.addEventListener('pointerdown', event => {
             if (!panel.hidden && !panel.contains(event.target) && !fab.contains(event.target)) setPanelOpen(false);
         });
         document.addEventListener('keydown', event => {
             if (event.key === 'Tab' && !panel.hidden) {
-                const focusables = [...panel.querySelectorAll('button:not(:disabled), select:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])')];
+                const focusables = [...panel.querySelectorAll('button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')];
                 if (focusables.length) {
                     const first = focusables[0], last = focusables[focusables.length - 1];
                     if (event.shiftKey && (document.activeElement === first || !panel.contains(document.activeElement))) {
@@ -3672,6 +4370,7 @@ html.nova-site-google.nova-serp {
         if (nextQuery !== observedQuery || nextRoot !== resultsRoot) {
             observedQuery = nextQuery;
             resultsRoot = nextRoot;
+            setKbFocusCard(null);
             resultObserver?.disconnect();
             if (nextRoot) {
                 resultObserver = new MutationObserver(queueRefresh);
@@ -3681,15 +4380,19 @@ html.nova-site-google.nova-serp {
         }
         if (isSerp) {
             buildControlUI();
-            // Disconnect while classifying: Google adapters can move nodes.
+            // Disconnect while classifying & decorating cards so our own DOM additions do not self-trigger.
             resultObserver?.disconnect();
             classifyAllResults();
             syncLayoutSurfaces();
             syncNativeMobileSurfaces();
+            cleanResultLinks();
+            applyResultFilters();
+            syncQuickBar();
             if (!isNativeMobilePage()) repairBaiduHeader();
             if (resultsRoot) resultObserver?.observe(resultsRoot, { childList: true, subtree: true });
         } else {
             syncKnowledgePanel();
+            syncQuickBar();
         }
         const fab = document.getElementById('nova-fab');
         if (fab) fab.hidden = !isSerp;
@@ -3699,6 +4402,7 @@ html.nova-site-google.nova-serp {
     function start() {
         startMobileViewport();
         refreshPage();
+        document.addEventListener('keydown', handleSerpHotkeys);
         document.querySelectorAll('style.AC-CSSAutoInsertBase').forEach(watchAcStyleNode);
         if (typeof GM_addValueChangeListener === 'function') {
             try {
@@ -3706,6 +4410,8 @@ html.nova-site-google.nova-serp {
                     if (!remote || !newVal) return;
                     applyPrefsObject(readRawPrefs());
                     syncPagerPreference();
+                    syncQuickBar();
+                    applyResultFilters();
                     renderTheme();
                 });
             } catch {}
@@ -3728,11 +4434,13 @@ html.nova-site-google.nova-serp {
             const touchedBaiduHead = SITE_KEY === 'baidu' && !isNativeMobilePage() && mutations.some(m => [...m.addedNodes, ...m.removedNodes].some(n => n.nodeType === 1 && (n.id === 'head' || n.querySelector?.('#head'))));
             const touchedBingHead = SITE_KEY === 'bing' && mutations.some(m => [...m.addedNodes, ...m.removedNodes].some(n => n.nodeType === 1 && (n.matches?.('#b_header, #tallhead, #mob_phead') || n.querySelector?.('#b_header, #tallhead, #mob_phead'))));
             if (queryChanged || rootChanged || touchedAc || touchedBaiduHead || touchedBingHead) queueRefresh();
-            if (SITE_KEY === 'google' && mutations.some(m => m.target.closest?.('#atvcap, #taw, #topstuff'))) queueRefresh();
+            if (SITE_KEY === 'google' && mutations.some(m =>
+                m.target.closest?.('#atvcap, #taw, #topstuff, #eKIzJc, .YzCcne, .CuvrIe, .M8OgIe, #botstuff') ||
+                [...m.addedNodes].some(n => n.nodeType === 1 && (n.matches?.('#eKIzJc, .YzCcne, .CuvrIe, .M8OgIe') || n.querySelector?.('#eKIzJc, .YzCcne')))
+            )) queueRefresh();
         });
         pageObserver.observe(document.body, { childList: true, subtree: true });
         // Shallow root/head observer for AC style insertions + body attribute watcher.
-        // Avoids full-document characterData/subtree mutation overhead during typing & AI streaming.
         const isAcStyle = node => node?.nodeType === 1 && node.matches?.('style.AC-CSSAutoInsertBase');
         const acContainerObserver = new MutationObserver(mutations => {
             let changed = false;
