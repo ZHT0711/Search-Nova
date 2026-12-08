@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Search Nova — Bing / 百度 / Google
 // @namespace    local.search-nova
-// @version      1.4.0
-// @description  克制纯净 Nova 外观与紫红暖渐变悬停光晕；跨引擎一键切换、时间快筛、直连去重定向、快捷键导航、域名屏蔽与三引擎连续加载；无远程运行依赖。
+// @version      1.5.0
+// @description  克制纯净 Nova 外观与紫红暖渐变悬停光晕；双列短列优先瀑布流与三行摘要展开、单行快筛栏、统一胶囊分页、卡片操作菜单与骨架/熔断状态；无远程运行依赖。
 // @author       基于朋友提供的 Search Material 3 Expressive 9.2 改编
 // @homepageURL  https://github.com/ZHT0711/Search-Nova
 // @downloadURL  https://raw.githubusercontent.com/ZHT0711/Search-Nova/main/Search-Nova.user.js
@@ -324,6 +324,10 @@
         const meta = document.querySelector('meta[name="darkreader-lock"][data-nova-dr-lock]');
         if (meta && meta.parentElement !== head) {
             head.prepend(meta);
+        }
+        const style = document.getElementById('search-nova-styles');
+        if (style && style.parentElement !== head) {
+            head.appendChild(style);
         }
     }
 
@@ -839,22 +843,47 @@ const polishedAiRoots = new WeakMap();
                 bar.setAttribute('aria-live', 'polite');
                 bar.id = 'nova-pager-bar';
                 bar.className = 'nova-fullspan';
-                bar.innerHTML = `<button type="button" id="nova-pager-btn"></button>`;
+                bar.innerHTML = `<div class="nova-pager-card"><div class="nova-pager-card-head" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 4v5c0 5-3.2 8.4-7 9.8C8.2 20.4 5 17 5 12V7l7-4z"/><path d="M12 8v4m0 4h.01"/></svg><span>已暂停自动翻页以保护账号安全</span></div><button type="button" id="nova-pager-btn"></button></div>`;
                 bar.querySelector('#nova-pager-btn').addEventListener('click', () => this.manualTriggerLoad());
                 root.appendChild(bar);
             }
             return bar;
         }
 
+        syncSkeletons(active) {
+            const existing = document.getElementById('nova-pager-skeletons');
+            if (!active) {
+                if (existing) { existing.remove(); if (typeof scheduleMasonrySync === 'function') scheduleMasonrySync(); }
+                return;
+            }
+            if (existing) return;
+            const bar = this.ensureStatusBar();
+            if (!bar?.parentNode) return;
+            const wrap = document.createElement(SITE_KEY === 'bing' ? 'li' : 'div');
+            wrap.id = 'nova-pager-skeletons';
+            wrap.className = 'nova-skeleton-row nova-fullspan';
+            wrap.setAttribute('aria-hidden', 'true');
+            wrap.innerHTML = Array.from({ length: 2 }, () =>
+                '<div class="nova-skeleton-card"><div class="nova-sk-line nova-sk-meta"></div><div class="nova-sk-line nova-sk-title"></div><div class="nova-sk-line nova-sk-body"></div><div class="nova-sk-line nova-sk-body is-short"></div></div>'
+            ).join('');
+            bar.parentNode.insertBefore(wrap, bar);
+            if (typeof scheduleMasonrySync === 'function') scheduleMasonrySync();
+        }
+
         setStatus(mode, text = '') {
             const bar = this.ensureStatusBar();
             if (!bar) return;
+            this.syncSkeletons(mode === 'loading');
             const btn = bar.querySelector('#nova-pager-btn');
-            if (mode === 'hidden') { bar.classList.remove('show'); return; }
+            const head = bar.querySelector('.nova-pager-card-head');
+            bar.classList.toggle('is-blocked-card', mode === 'blocked');
+            if (head) head.hidden = mode !== 'blocked';
+            if (mode === 'hidden') { bar.classList.remove('show'); if (typeof scheduleMasonrySync === 'function') scheduleMasonrySync(); return; }
             bar.classList.add('show');
             btn.textContent = text;
             btn.disabled = (mode === 'loading');
             btn.dataset.state = mode;
+            if (typeof scheduleMasonrySync === 'function') scheduleMasonrySync();
         }
 
         parseOffset(urlStr) {
@@ -931,8 +960,9 @@ const polishedAiRoots = new WeakMap();
             this.isFetching = false;
             this.failCount = 0;
             this.appendedPages = 0;
+            document.getElementById('nova-pager-skeletons')?.remove();
             const oldBar = document.getElementById('nova-pager-bar');
-            if (oldBar) oldBar.classList.remove('show');
+            if (oldBar) oldBar.classList.remove('show', 'is-blocked-card');
         }
 
         async prefetchNext(forceFlushAfter = false) {
@@ -956,7 +986,8 @@ const polishedAiRoots = new WeakMap();
             this.lastFetchAt = Date.now();
             this.abortController = new AbortController();
 
-            if (forceFlushAfter) this.setStatus('loading', '正在加载下一页...');
+            const nearBottom = (document.documentElement.scrollHeight - ((window.scrollY || 0) + window.innerHeight)) <= 480;
+            if (forceFlushAfter || nearBottom) this.setStatus('loading', '正在加载下一页...');
 
             try {
                 const resp = await fetch(targetUrl, { credentials: 'same-origin', signal: this.abortController.signal });
@@ -1044,7 +1075,7 @@ const polishedAiRoots = new WeakMap();
             const frag = document.createDocumentFragment();
             const divider = document.createElement(SITE_KEY === 'bing' ? 'li' : 'div');
             divider.className = 'nova-page-divider nova-fullspan';
-            divider.innerHTML = `<span>第 ${this.appendedPages + 1} 页</span><button type="button" aria-label="回到顶部">回到顶部</button>`;
+            divider.innerHTML = `<span class="nova-divider-capsule"><span>第 ${this.appendedPages + 1} 页</span><button type="button" aria-label="回到顶部">回到顶部 ↑</button></span>`;
             divider.querySelector('button').addEventListener('click', () => window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
             frag.appendChild(divider);
             items.forEach(item => {
@@ -1060,6 +1091,8 @@ const polishedAiRoots = new WeakMap();
             if (SITE_KEY === 'baidu' && !isNativeMobilePage()) items.forEach(polishBaiduCard);
             cleanResultLinks(root);
             applyResultFilters();
+            if (typeof syncSnippetClamps === 'function') syncSnippetClamps();
+            if (typeof scheduleMasonrySync === 'function') scheduleMasonrySync();
 
             const bar = document.getElementById('nova-pager-bar');
             if (bar && bar.parentNode === root) root.appendChild(bar);
@@ -1137,19 +1170,22 @@ const polishedAiRoots = new WeakMap();
         --nova-on-accent-soft: #3e2976;
         --nova-visited: #5939a8;
         --nova-visited-rgb: 89, 57, 168;
-        --nova-canvas: #f7f6fb;
+        --nova-canvas: #f1eff6;
         --nova-card: #ffffff;
-        --nova-hero: #fcfbff;
-        --nova-inset: #f7f6fb;
-        --nova-hover: #efedf2;
-        --nova-active: #e3e2e7;
+        --nova-hero: #fdfcff;
+        --nova-inset: #e9e6f1;
+        --nova-hover: #e6e3ef;
+        --nova-active: #dcd8e8;
         --nova-text: #252428;
-        --nova-muted: #67666a;
-        --nova-border: #d6d5da;
-        --nova-border-hover: #949297;
-        --nova-header: #f7f6fb;
+        --nova-muted: #65636b;
+        --nova-border: #d5d2e0;
+        --nova-border-hover: #9894a6;
+        --nova-header: #f1eff6;
+        --nova-header-glass: rgba(241, 239, 246, 0.84);
         --nova-search: #ffffff;
         --nova-search-focus: #ffffff;
+        --nova-search-max-w: 720px;
+        --nova-bing-head-placeholder: 140px;
         --nova-radius-card: 16px;
         --nova-img-cols: 5;
         --nova-bd-head-h: 76px;
@@ -1177,11 +1213,12 @@ const polishedAiRoots = new WeakMap();
         --nova-on-accent: #252428;
         --nova-accent-soft: #3e2976; --nova-on-accent-soft: #eaddff;
         --nova-visited: #d4c1ff; --nova-visited-rgb: 212, 193, 255;
-        --nova-canvas: #171519; --nova-card: #252428; --nova-hero: #252428;
-        --nova-inset: #1d1b1f; --nova-hover: #312f33; --nova-active: #3f3e42;
-        --nova-text: #fcfbff; --nova-muted: #b7b6ba;
-        --nova-border: #515054; --nova-border-hover: #817f84;
-        --nova-header: #171519; --nova-search: #312f33; --nova-search-focus: #3f3e42;
+        --nova-canvas: #171519; --nova-card: #252428; --nova-hero: #27262c;
+        --nova-inset: #1d1b20; --nova-hover: #312f36; --nova-active: #3d3b43;
+        --nova-text: #fcfbff; --nova-muted: #b5b3ba;
+        --nova-border: #4a4850; --nova-border-hover: #817f88;
+        --nova-header: #171519; --nova-header-glass: rgba(23, 21, 25, 0.84);
+        --nova-search: #2a2930; --nova-search-focus: #323039;
     }
     html.nova-serp[data-nova-mode="dark"][data-nova-accent="blue"] {
         --nova-accent: #7bb2ff; --nova-accent-rgb: 123, 178, 255;
@@ -1210,8 +1247,27 @@ const polishedAiRoots = new WeakMap();
         color: var(--nova-text) !important;
         font-family: var(--nova-font) !important;
         min-width: 0 !important;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(var(--nova-accent-rgb), 0.34) transparent;
     }
-    html.nova-prepaint { background-color: #f7f6fb !important; color-scheme: light; }
+    html.nova-serp * {
+        scrollbar-width: thin;
+        scrollbar-color: rgba(var(--nova-accent-rgb), 0.30) transparent;
+    }
+    html.nova-serp ::-webkit-scrollbar { width: 8px; height: 8px; }
+    html.nova-serp ::-webkit-scrollbar-track { background: transparent; }
+    html.nova-serp ::-webkit-scrollbar-thumb {
+        background-color: rgba(var(--nova-accent-rgb), 0.30);
+        border-radius: 9999px;
+        border: 2px solid transparent;
+        background-clip: content-box;
+    }
+    html.nova-serp ::-webkit-scrollbar-thumb:hover { background-color: rgba(var(--nova-accent-rgb), 0.52); }
+    html.nova-serp ::selection {
+        background-color: rgba(var(--nova-accent-rgb), 0.24) !important;
+        color: var(--nova-text) !important;
+    }
+    html.nova-prepaint { background-color: #f1eff6 !important; color-scheme: light; }
     html.nova-prepaint[data-nova-mode="dark"] { background-color: #171519 !important; color-scheme: dark; }
     @media (prefers-color-scheme: dark) {
         html.nova-prepaint[data-nova-mode="auto"] { background-color: #171519 !important; color-scheme: dark; }
@@ -1219,15 +1275,22 @@ const polishedAiRoots = new WeakMap();
     @keyframes novaMenuIn { from { opacity: 0; } to { opacity: 1; } }
     #nova-fab, #nova-panel, #nova-pager-bar { box-sizing: border-box; font: 13px/1.5 var(--nova-font); }
     #nova-fab {
-        position: fixed; right: max(20px, env(safe-area-inset-right)); bottom: max(20px, env(safe-area-inset-bottom));
-        display: grid; place-items: center; width: 40px; height: 40px; padding: 0;
-        border: 1px solid var(--nova-border); border-radius: var(--nova-radius-pill);
-        background: var(--nova-card); color: var(--nova-muted);
-        box-shadow: var(--nova-shadow-floating); cursor: pointer; z-index: 2147483000;
-        transition: background-color 120ms, color 120ms;
+        position: fixed; right: max(18px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom));
+        display: grid; place-items: center; width: 38px; height: 38px; padding: 0;
+        border: 1px solid transparent; border-radius: var(--nova-radius-pill);
+        background: color-mix(in srgb, var(--nova-card) 78%, transparent); color: var(--nova-muted);
+        backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.10); cursor: pointer; z-index: 2147483000;
+        opacity: 0.56;
+        transition: opacity 180ms var(--nova-easing), transform 200ms var(--nova-easing), background-color 140ms, color 140ms, box-shadow 180ms;
     }
-    #nova-fab:hover { background: var(--nova-hover); color: var(--nova-text); }
-    #nova-fab[aria-expanded="true"] { background: var(--nova-accent-soft); color: var(--nova-on-accent-soft); }
+    #nova-fab:hover, #nova-fab:focus-visible { opacity: 1; color: var(--nova-text); transform: translateY(0); }
+    #nova-fab[aria-expanded="true"] { opacity: 1; background: var(--nova-accent-soft); color: var(--nova-on-accent-soft); transform: translateY(0); }
+    html.nova-fab-hidden #nova-fab:not(:hover):not(:focus-visible):not([aria-expanded="true"]) {
+        opacity: 0 !important;
+        transform: translateY(calc(100% + 24px)) !important;
+        pointer-events: none !important;
+    }
     #nova-panel {
         position: fixed; right: max(20px, env(safe-area-inset-right)); bottom: 72px;
         width: min(320px, calc(100vw - 24px)); max-height: calc(100dvh - 90px); overflow: auto;
@@ -1256,46 +1319,131 @@ const polishedAiRoots = new WeakMap();
     #nova-panel #nova-close { display: grid; place-items: center; min-width: 30px; min-height: 30px; padding: 2px; }
     #nova-panel footer { padding-top: 14px; margin-top: 8px; border-top: 1px solid var(--nova-border); }
     #nova-panel .nova-note { font-size: 12px; color: var(--nova-muted); margin: 12px 0 0; }
-    #nova-fab:focus-visible, #nova-panel :is(button, select, input):focus-visible, #nova-pager-btn:focus-visible,
-    html.nova-serp :is(#b_results, #content_left, #center_col) a:focus-visible {
-        outline: 2px solid var(--nova-accent) !important; outline-offset: 3px !important;
+    #nova-fab:focus-visible, #nova-panel :is(button, select, input, textarea):focus-visible, #nova-pager-btn:focus-visible,
+    html.nova-serp :is(a, button, select, summary, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
+        outline: 2px solid var(--nova-accent) !important; outline-offset: 2px !important;
+    }
+    html.nova-serp :is(.b_searchbox, #kw, #head textarea, #searchform input[name="q"], #searchform textarea[name="q"]):focus-visible {
+        outline: none !important;
     }
     #nova-pager-bar { display: none; justify-content: center; width: 100%; padding: 16px 0; grid-column: 1 / -1 !important; background: transparent !important; border: none !important; box-shadow: none !important; }
     #nova-pager-bar.show { display: flex; }
     #nova-pager-btn:disabled { opacity: 0.65; cursor: wait; }
+
+    /* Unified 3-Engine Segmented Capsule Pagination & Continuous Page Divider (#2). */
     .nova-page-divider {
         grid-column: 1 / -1 !important; width: 100% !important;
-        display: flex !important; align-items: center !important; justify-content: center !important; gap: 12px !important;
-        padding: 10px 0 !important; margin: 4px 0 !important; list-style: none !important;
+        display: flex !important; align-items: center !important; justify-content: center !important; gap: 14px !important;
+        padding: 12px 0 !important; margin: 6px 0 !important; list-style: none !important;
         background: transparent !important; background-color: transparent !important;
         border: none !important; box-shadow: none !important;
-        color: var(--nova-muted) !important; font: 500 12px/1.4 var(--nova-font) !important;
+        color: var(--nova-muted) !important; font: 500 12.5px/1.4 var(--nova-font) !important;
     }
+    .nova-page-divider .nova-divider-capsule {
+        display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 13px;
+        background: var(--nova-card); border: 1px solid var(--nova-card-line);
+        border-radius: var(--nova-radius-pill); box-shadow: var(--nova-shadow-card);
+    }
+    .nova-page-divider::before, .nova-page-divider::after {
+        content: ""; flex: 1 1 auto; height: 1px; background: var(--nova-card-line);
+    }
+    .nova-page-divider button {
+        font: 500 12px/1 var(--nova-font); color: var(--nova-muted); background: transparent;
+        border: 1px solid transparent; border-radius: var(--nova-radius-pill);
+        padding: 0 11px; height: 26px; min-height: 26px; cursor: pointer; white-space: nowrap;
+        transition: background-color 140ms, color 140ms;
+    }
+    .nova-page-divider button:hover { background: var(--nova-hover); color: var(--nova-text); }
+
     /* Override AC-baidu white card styles on Bing/Baidu pagination, divider, and status bar rows. */
     html.nova-site-bing.nova-serp body #b_results > li.nova-page-divider,
     html.nova-site-bing.nova-serp body #b_results > li#nova-pager-bar,
     html.nova-site-bing.nova-serp body #b_results > li.b_pag,
     html.nova-site-baidu.nova-serp body #content_left > .nova-page-divider,
     html.nova-site-baidu.nova-serp body #content_left > #nova-pager-bar,
-    html.nova-site-baidu.nova-serp body #content_left > #page {
+    html.nova-site-baidu.nova-serp body #content_left > #page,
+    html.nova-site-baidu.nova-serp body #container #page,
+    html.nova-site-baidu.nova-serp body #wrapper #page {
+        grid-column: 1 / -1 !important;
         background: transparent !important; background-color: transparent !important;
-        border: none !important; box-shadow: none !important; padding-inline: 0 !important;
+        border: none !important; box-shadow: none !important; padding: 0 !important;
+        display: flex !important; justify-content: center !important; align-items: center !important;
+        width: 100% !important; min-width: 0 !important; height: auto !important; line-height: normal !important;
+        margin: 22px auto 12px !important;
     }
-    html.nova-site-bing.nova-serp body #b_results > li.b_pag :is(nav, ul, .sb_pagF) {
-        background: transparent !important; background-color: transparent !important;
-        border: none !important; box-shadow: none !important;
-        display: flex !important; justify-content: center !important; align-items: center !important; gap: 8px !important;
-    }
-    html.nova-site-bing.nova-serp body #b_results > li.b_pag :is(a, .sb_pagS) {
-        display: inline-flex !important; align-items: center !important; justify-content: center !important;
-        min-width: 36px !important; height: 36px !important; padding: 0 12px !important;
+    /* Segmented outer capsule wrapper across Bing, Baidu, and Google (including table-less Google nav). */
+    html.nova-site-bing.nova-serp body #b_results > li.b_pag nav,
+    html.nova-site-bing.nova-serp body #b_results > li.b_pag:not(:has(nav)),
+    html.nova-site-baidu.nova-serp body #page .page-inner,
+    html.nova-site-baidu.nova-serp body #page:not(:has(.page-inner)),
+    html.nova-site-google.nova-serp body #botstuff div[role="navigation"] table,
+    html.nova-site-google.nova-serp body #botstuff [role="navigation"]:not(:has(table)) {
+        display: flex !important; flex-wrap: wrap !important; align-items: center !important; justify-content: center !important;
+        gap: 4px !important; width: fit-content !important; max-width: 100% !important; min-width: 0 !important;
+        padding: 4px 6px !important; margin: 0 auto !important;
+        background: var(--nova-card) !important; background-color: var(--nova-card) !important;
+        border: 1px solid var(--nova-card-line) !important;
         border-radius: var(--nova-radius-pill) !important;
-        background-color: var(--nova-card) !important; color: var(--nova-text) !important;
-        border: 1px solid var(--nova-card-line) !important; box-shadow: none !important;
+        box-shadow: var(--nova-shadow-card) !important;
+        box-sizing: border-box !important;
     }
-    html.nova-site-bing.nova-serp body #b_results > li.b_pag .sb_pagS {
-        background-color: var(--nova-accent-soft) !important; color: var(--nova-on-accent-soft) !important;
-        border-color: rgba(var(--nova-accent-rgb), 0.45) !important; font-weight: 600 !important;
+    html.nova-site-bing.nova-serp body #b_results > li.b_pag:not(:has(nav)),
+    html.nova-site-baidu.nova-serp body #page:not(:has(.page-inner)),
+    html.nova-site-google.nova-serp body #botstuff [role="navigation"]:not(:has(table)) {
+        margin: 22px auto 12px !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_pag :is(ul, .sb_pagF),
+    html.nova-site-bing.nova-serp body #b_results > li.b_pag ul > li,
+    html.nova-site-google.nova-serp body #botstuff div[role="navigation"] :is(tbody, tr) {
+        display: inline-flex !important; flex-wrap: wrap !important; align-items: center !important; justify-content: center !important;
+        gap: 4px !important; background: transparent !important; border: none !important; box-shadow: none !important;
+        margin: 0 !important; padding: 0 !important;
+    }
+    html.nova-site-google.nova-serp body #botstuff [role="navigation"]:has(table) {
+        display: flex !important; justify-content: center !important; align-items: center !important;
+        width: 100% !important; margin: 22px auto 12px !important; padding: 0 !important;
+    }
+    html.nova-site-google.nova-serp body #botstuff div[role="navigation"] td {
+        display: inline-flex !important; align-items: center !important; justify-content: center !important;
+        padding: 0 !important; margin: 0 !important;
+    }
+    /* Hide decorative Google "Gooooogle" & Baidu pagination sprite icons inside the clean segmented capsule. */
+    html.nova-site-google.nova-serp body #botstuff div[role="navigation"] :is(.SJajHc, .NVbCr, td.d6cvqb span:not(:only-child):empty),
+    html.nova-site-baidu.nova-serp body #page .fk {
+        display: none !important;
+    }
+    html.nova-site-baidu.nova-serp body #page :is(.pc, strong .pc, a .pc, a:hover .pc) {
+        display: inline !important; width: auto !important; height: auto !important; line-height: inherit !important;
+        margin: 0 !important; padding: 0 !important; border: none !important;
+        background: transparent !important; color: inherit !important; filter: none !important;
+    }
+    /* Unified pill segment buttons for Prev / Page Numbers / Next across all 3 engines. */
+    html.nova-site-bing.nova-serp body #b_results > li.b_pag :is(a, .sb_pagS),
+    html.nova-site-baidu.nova-serp body #page :is(a, a.n, strong),
+    html.nova-site-google.nova-serp body #botstuff [role="navigation"] :is(a, #pnprev, #pnnext, td.YyVfkd) {
+        display: inline-flex !important; align-items: center !important; justify-content: center !important;
+        min-width: 32px !important; height: 30px !important; padding: 0 12px !important; margin: 0 !important;
+        border-radius: var(--nova-radius-pill) !important;
+        background: transparent !important; background-color: transparent !important;
+        color: var(--nova-muted) !important;
+        border: 1px solid transparent !important; box-shadow: none !important;
+        font: 500 13px/1 var(--nova-font) !important; text-decoration: none !important; white-space: nowrap !important;
+        transition: background-color 140ms, color 140ms, border-color 140ms !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_pag a:hover,
+    html.nova-site-baidu.nova-serp body #page a:hover,
+    html.nova-site-google.nova-serp body #botstuff [role="navigation"] a:hover {
+        background-color: var(--nova-hover) !important;
+        color: var(--nova-text) !important;
+        filter: none !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_pag .sb_pagS,
+    html.nova-site-baidu.nova-serp body #page strong,
+    html.nova-site-google.nova-serp body #botstuff [role="navigation"] td.YyVfkd {
+        background-color: var(--nova-accent-soft) !important;
+        color: var(--nova-on-accent-soft) !important;
+        border-color: rgba(var(--nova-accent-rgb), 0.38) !important;
+        font-weight: 600 !important;
     }
     /* Bing #b_tween result count & stacked source favicons: prevent top clipping and harsh white rings. */
     html.nova-site-bing.nova-serp body #b_tween {
@@ -1330,15 +1478,6 @@ const polishedAiRoots = new WeakMap();
     html.nova-site-bing.nova-serp body #b_results :is(#brsv3, #b_mrs_DynamicMRS, .b_inline_ajax_rs, .b_rs, .b_mrs, [class*="pasf"]) li a :is(strong, b) {
         color: var(--nova-accent) !important; background: transparent !important;
     }
-    .nova-page-divider::before, .nova-page-divider::after {
-        content: ""; flex: 1 1 auto; height: 1px; background: var(--nova-border); opacity: 0.65;
-    }
-    .nova-page-divider button {
-        font: inherit; color: var(--nova-muted); background: var(--nova-inset);
-        border: 1px solid var(--nova-border); border-radius: var(--nova-radius-pill);
-        padding: 4px 12px; min-height: 28px; cursor: pointer; white-space: nowrap;
-    }
-    .nova-page-divider button:hover { background: var(--nova-hover); color: var(--nova-text); }
     /* Reversible semantic classes for AI overview & Baidu card surface cleanup (no stale pixel locks). */
     html.nova-serp .nova-ai-fade-mask { background-image: linear-gradient(to bottom, transparent, var(--nova-hero)) !important; background-color: transparent !important; }
     html.nova-serp .nova-ai-inset-card { background-color: var(--nova-inset) !important; border-color: var(--nova-border) !important; border-radius: 20px !important; }
@@ -1683,7 +1822,7 @@ const polishedAiRoots = new WeakMap();
         --cos-color-text: var(--nova-text) !important;
         --cos-color-text-minor: var(--nova-muted) !important;
         --cos-color-text-link: var(--nova-accent) !important;
-        --cos-color-text-primary: var(--nova-accent) !important;
+        --cos-color-text-primary: var(--nova-text) !important;
         --cos-color-border-minor: var(--nova-border) !important;
     }
 
@@ -2606,41 +2745,47 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
     // at rest, with a refined Nova gradient border glow on result card hover.
     const novaChromeCSS = `
     html.nova-serp {
-        --nova-canvas: #f7f6fb;
+        --nova-canvas: #f1eff6;
         --nova-card: #ffffff;
-        --nova-hero: #fbfaff;
-        --nova-inset: #f2f1f7;
-        --nova-header: #f7f6fb;
-        --nova-toolbar: #f7f6fb;
+        --nova-hero: #fdfcff;
+        --nova-inset: #e9e6f1;
+        --nova-hover: #e6e3ef;
+        --nova-active: #dcd8e8;
+        --nova-header: #f1eff6;
+        --nova-header-glass: rgba(241, 239, 246, 0.84);
+        --nova-toolbar: #f1eff6;
         --nova-search: #ffffff;
         --nova-search-focus: #ffffff;
-        --nova-title: #2f234c;
-        --nova-title-visited: #6b5892;
-        --nova-card-line: #dcdbe4;
+        --nova-title: #2e224b;
+        --nova-title-visited: #725f99;
+        --nova-card-line: #e4e1ee;
         --nova-chrome-right: var(--nova-header);
         --nova-chrome-gradient: var(--nova-header);
         --nova-rim-gradient: linear-gradient(115deg, #8c62ed 0%, #cc5db8 52%, #e4844b 100%);
         --nova-glow-border: linear-gradient(115deg, rgba(140, 98, 237, 0.92) 0%, rgba(204, 93, 184, 0.88) 52%, rgba(228, 132, 75, 0.92) 100%);
-        --nova-shadow-card: 0 1px 2px rgba(24, 20, 38, 0.04);
+        --nova-shadow-card: 0 1px 3px rgba(28, 20, 52, 0.045);
         --nova-shadow-hover: -5px -2px 18px -4px rgba(140, 98, 237, 0.24), 0 0 16px -2px rgba(204, 93, 184, 0.20), 5px 3px 18px -4px rgba(228, 132, 75, 0.22), 0 6px 18px rgba(40, 30, 68, 0.07);
     }
     html.nova-serp[data-nova-accent="blue"] {
+        --nova-title: #1e2f63;
+        --nova-title-visited: #596b9e;
         --nova-rim-gradient: linear-gradient(115deg, #4b7cf5 0%, #8f6be8 52%, #d9779c 100%);
         --nova-glow-border: linear-gradient(115deg, rgba(75, 124, 245, 0.92) 0%, rgba(143, 107, 232, 0.88) 52%, rgba(217, 119, 156, 0.92) 100%);
     }
     html.nova-serp[data-nova-mode="dark"] {
         --nova-canvas: #171519;
-        --nova-card: #212027;
-        --nova-hero: #23222b;
-        --nova-inset: #1b1a20;
-        --nova-hover: #2c2a35;
-        --nova-active: #373542;
+        --nova-card: #252428;
+        --nova-hero: #27262c;
+        --nova-inset: #1d1b20;
+        --nova-hover: #312f36;
+        --nova-active: #3d3b43;
         --nova-header: #171519;
+        --nova-header-glass: rgba(23, 21, 25, 0.84);
         --nova-toolbar: #171519;
-        --nova-search: #222129;
-        --nova-search-focus: #272630;
-        --nova-title: #e4daf8;
-        --nova-title-visited: #afa0cc;
+        --nova-search: #28272e;
+        --nova-search-focus: #302e37;
+        --nova-title: #e6dcf9;
+        --nova-title-visited: #a596c4;
         --nova-card-line: #ffffff14;
         --nova-rim-gradient: linear-gradient(115deg, #9b72f8 0%, #d96ec6 52%, #f0945d 100%);
         --nova-glow-border: linear-gradient(115deg, rgba(155, 114, 248, 0.95) 0%, rgba(217, 110, 198, 0.90) 52%, rgba(240, 148, 93, 0.95) 100%);
@@ -2648,6 +2793,8 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         --nova-shadow-hover: -7px -2px 22px -4px rgba(155, 114, 248, 0.36), 0 0 20px -2px rgba(217, 110, 198, 0.30), 7px 4px 22px -4px rgba(240, 148, 93, 0.32), 0 8px 24px rgba(0, 0, 0, 0.32);
     }
     html.nova-serp[data-nova-mode="dark"][data-nova-accent="blue"] {
+        --nova-title: #d6e6ff;
+        --nova-title-visited: #97aecf;
         --nova-rim-gradient: linear-gradient(115deg, #6ba4ff 0%, #a580f7 52%, #e68aa8 100%);
         --nova-glow-border: linear-gradient(115deg, rgba(107, 164, 255, 0.95) 0%, rgba(165, 128, 247, 0.90) 52%, rgba(230, 138, 168, 0.95) 100%);
         --nova-shadow-hover: -7px -2px 22px -4px rgba(107, 164, 255, 0.34), 0 0 20px -2px rgba(165, 128, 247, 0.28), 7px 4px 22px -4px rgba(230, 138, 168, 0.30), 0 8px 24px rgba(0, 0, 0, 0.32);
@@ -2655,17 +2802,18 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
     @media (prefers-color-scheme: dark) {
         html.nova-serp[data-nova-mode="auto"] {
             --nova-canvas: #171519;
-            --nova-card: #212027;
-            --nova-hero: #23222b;
-            --nova-inset: #1b1a20;
-            --nova-hover: #2c2a35;
-            --nova-active: #373542;
+            --nova-card: #252428;
+            --nova-hero: #27262c;
+            --nova-inset: #1d1b20;
+            --nova-hover: #312f36;
+            --nova-active: #3d3b43;
             --nova-header: #171519;
+            --nova-header-glass: rgba(23, 21, 25, 0.84);
             --nova-toolbar: #171519;
-            --nova-search: #222129;
-            --nova-search-focus: #272630;
-            --nova-title: #e4daf8;
-            --nova-title-visited: #afa0cc;
+            --nova-search: #28272e;
+            --nova-search-focus: #302e37;
+            --nova-title: #e6dcf9;
+            --nova-title-visited: #a596c4;
             --nova-card-line: #ffffff14;
             --nova-rim-gradient: linear-gradient(115deg, #9b72f8 0%, #d96ec6 52%, #f0945d 100%);
             --nova-glow-border: linear-gradient(115deg, rgba(155, 114, 248, 0.95) 0%, rgba(217, 110, 198, 0.90) 52%, rgba(240, 148, 93, 0.95) 100%);
@@ -2673,6 +2821,8 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             --nova-shadow-hover: -7px -2px 22px -4px rgba(155, 114, 248, 0.36), 0 0 20px -2px rgba(217, 110, 198, 0.30), 7px 4px 22px -4px rgba(240, 148, 93, 0.32), 0 8px 24px rgba(0, 0, 0, 0.32);
         }
         html.nova-serp[data-nova-mode="auto"][data-nova-accent="blue"] {
+            --nova-title: #d6e6ff;
+            --nova-title-visited: #97aecf;
             --nova-rim-gradient: linear-gradient(115deg, #6ba4ff 0%, #a580f7 52%, #e68aa8 100%);
             --nova-glow-border: linear-gradient(115deg, rgba(107, 164, 255, 0.95) 0%, rgba(165, 128, 247, 0.90) 52%, rgba(230, 138, 168, 0.95) 100%);
             --nova-shadow-hover: -7px -2px 22px -4px rgba(107, 164, 255, 0.34), 0 0 20px -2px rgba(165, 128, 247, 0.28), 7px 4px 22px -4px rgba(230, 138, 168, 0.30), 0 8px 24px rgba(0, 0, 0, 0.32);
@@ -2681,16 +2831,11 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
 
     /* Unified neutral chrome region — no 3-band seam between header, tabs and canvas. */
     html.nova-site-bing.nova-serp body #b_header,
-    html.nova-site-bing.nova-serp body.b_pinhead #b_header,
     html.nova-site-baidu.nova-serp body #head,
     html.nova-site-google.nova-serp body #searchform {
         background: var(--nova-header) !important;
-        border-bottom: none !important;
+        border-bottom: 1px solid transparent !important;
         box-shadow: none !important;
-    }
-    html.nova-site-bing.nova-serp body.b_pinhead #b_header,
-    html.nova-site-google.nova-serp body #searchform.minidiv {
-        border-bottom: 1px solid var(--nova-card-line) !important;
     }
     html.nova-site-baidu.nova-serp body #s_tab,
     html.nova-site-google.nova-serp body :is(#appbar, #hdtb, [data-st-cnt="fb"]) {
@@ -2703,6 +2848,75 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
     }
     html.nova-site-baidu.nova-serp body #s_tab {
         padding-bottom: 10px !important;
+    }
+
+    /* Sticky frosted-glass compact single-row header on downward scroll (#13). */
+    html.nova-site-google.nova-serp:not(.nova-mobile) body #searchform,
+    html.nova-site-google.nova-serp:not(.nova-mobile) body #searchform.CvDJxb {
+        position: sticky !important;
+        top: 0 !important;
+        z-index: 200 !important;
+    }
+    html.nova-site-bing.nova-serp:not(.nova-mobile).nova-scrolled body {
+        padding-top: var(--nova-bing-head-placeholder, 140px) !important;
+    }
+    html.nova-site-bing.nova-serp:not(.nova-mobile).nova-scrolled body #b_header,
+    html.nova-site-bing.nova-serp body.b_pinhead #b_header {
+        position: fixed !important;
+        top: 0 !important; left: 0 !important; right: 0 !important;
+        width: 100% !important; height: auto !important; min-height: 60px !important;
+        padding: 8px 28px !important; row-gap: 0 !important;
+        background: var(--nova-header-glass) !important;
+        backdrop-filter: blur(16px) saturate(1.25) !important;
+        -webkit-backdrop-filter: blur(16px) saturate(1.25) !important;
+        border-bottom: 1px solid var(--nova-card-line) !important;
+        box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06) !important;
+        z-index: 120 !important;
+    }
+    html.nova-site-bing.nova-serp:not(.nova-mobile).nova-scrolled body #b_header :is(#est_switch, .b_scopebar) {
+        display: none !important;
+    }
+    html.nova-site-bing.nova-serp:not(.nova-mobile).nova-scrolled body #b_header #sb_form {
+        grid-row: 1 !important; grid-column: 2 !important;
+    }
+    html.nova-site-bing.nova-serp:not(.nova-mobile).nova-scrolled body #b_header #id_h {
+        grid-row: 1 !important; grid-column: 3 !important;
+    }
+    html.nova-site-bing.nova-serp:not(.nova-mobile).nova-scrolled body #b_header .b_searchboxForm,
+    html.nova-site-bing.nova-serp body.b_pinhead #b_header .b_searchboxForm {
+        height: 44px !important;
+    }
+    html.nova-site-baidu.nova-serp:not(.nova-mobile).nova-scrolled body #head,
+    html.nova-site-google.nova-serp:not(.nova-mobile).nova-scrolled body #searchform,
+    html.nova-site-google.nova-serp body #searchform.minidiv {
+        background: var(--nova-header-glass) !important;
+        backdrop-filter: blur(16px) saturate(1.25) !important;
+        -webkit-backdrop-filter: blur(16px) saturate(1.25) !important;
+        border-bottom: 1px solid var(--nova-card-line) !important;
+        box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06) !important;
+    }
+    html.nova-site-baidu.nova-serp:not(.nova-mobile).nova-scrolled body #head {
+        min-height: 60px !important;
+        padding-block: 8px !important;
+    }
+    html.nova-site-google.nova-serp:not(.nova-mobile).nova-scrolled body #searchform {
+        padding-block: 8px !important;
+    }
+    html.nova-site-google.nova-serp:not(.nova-mobile).nova-scrolled body #searchform .RNNXgb {
+        min-height: 44px !important;
+    }
+
+    /* Unified 720px max search bar width across Bing, Baidu, and Google (#5). */
+    html.nova-site-bing.nova-serp:not(.nova-mobile) body #b_header {
+        grid-template-columns: minmax(120px, 1fr) minmax(420px, var(--nova-search-max-w, 720px)) minmax(120px, 1fr) !important;
+    }
+    html.nova-site-bing.nova-serp:not(.nova-mobile) body #b_header #sb_form {
+        max-width: var(--nova-search-max-w, 720px) !important;
+    }
+    html.nova-site-google.nova-serp:not(.nova-mobile) body #searchform .tsf {
+        flex: 0 1 var(--nova-search-max-w, 720px) !important;
+        width: min(var(--nova-search-max-w, 720px), calc(100vw - 380px)) !important;
+        max-width: var(--nova-search-max-w, 720px) !important;
     }
 
     /* Restrained capsule search bar at rest; Nova accent halo on focus. */
@@ -2732,6 +2946,52 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         box-shadow: 0 0 0 3px rgba(var(--nova-accent-rgb), 0.18) !important;
     }
 
+    /* Unified light & dark controls (#12): soft accent pill for Bing domestic/intl switch & search button. */
+    html.nova-site-bing.nova-serp body #b_header #est_switch {
+        background: var(--nova-card) !important;
+        border: 1px solid var(--nova-card-line) !important;
+        border-radius: var(--nova-radius-pill) !important;
+        padding: 3px !important;
+        gap: 2px !important;
+        box-shadow: var(--nova-shadow-card) !important;
+    }
+    html.nova-site-bing.nova-serp body #est_switch .est_selected {
+        background-color: var(--nova-accent-soft) !important;
+        color: var(--nova-on-accent-soft) !important;
+        border: 1px solid rgba(var(--nova-accent-rgb), 0.38) !important;
+        border-radius: var(--nova-radius-pill) !important;
+        padding: 4px 16px !important;
+        font-weight: 600 !important;
+    }
+    html.nova-site-bing.nova-serp body #est_switch .est_unselected {
+        background-color: transparent !important;
+        color: var(--nova-muted) !important;
+        border: 1px solid transparent !important;
+        padding: 4px 16px !important;
+    }
+    html.nova-site-bing.nova-serp body #est_switch .est_unselected:hover {
+        background-color: var(--nova-hover) !important;
+        color: var(--nova-text) !important;
+    }
+    html.nova-site-bing.nova-serp body #b_header #sb_form :is(button#sb_search, input#sb_form_go, button.b_searchboxSubmit) {
+        appearance: none !important; -webkit-appearance: none !important;
+        display: inline-flex !important; align-items: center !important; justify-content: center !important;
+        height: 36px !important; min-width: 36px !important; padding: 0 14px !important; margin: 0 2px !important;
+        border-radius: var(--nova-radius-pill) !important;
+        background-color: var(--nova-accent-soft) !important;
+        color: var(--nova-on-accent-soft) !important;
+        border: 1px solid rgba(var(--nova-accent-rgb), 0.32) !important;
+        font: 600 13px/1 var(--nova-font) !important;
+        box-shadow: none !important; cursor: pointer !important;
+        filter: none !important;
+    }
+    html.nova-site-bing.nova-serp body #b_header #sb_form :is(button#sb_search, button.b_searchboxSubmit):has(svg) {
+        padding: 0 10px !important;
+    }
+    html.nova-site-bing.nova-serp body #b_header #sb_form :is(button#sb_search, input#sb_form_go, button.b_searchboxSubmit):hover {
+        background-color: rgba(var(--nova-accent-rgb), 0.24) !important;
+    }
+
     /* Active scope tab: subtle tinted pill with crisp accent edge. */
     html.nova-site-bing.nova-serp body #b_header .b_scopebar li.b_active a,
     html.nova-site-baidu.nova-serp body #s_tab :is(b, .cur-tab),
@@ -2748,7 +3008,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         color: var(--nova-on-accent-soft) !important;
     }
 
-    /* Result cards: calm neutral border at rest; Nova gradient border glow on hover. */
+    /* Result cards: calm neutral border at rest; Nova gradient border glow on hover (#15). */
     html.nova-site-bing.nova-serp body #b_results > li.b_algo,
     html.nova-site-bing.nova-serp body #b_results > li.b_ans:not(:empty),
     html.nova-site-baidu.nova-serp body #content_left .nova-bd-card,
@@ -2786,34 +3046,155 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         box-shadow: var(--nova-shadow-hover) !important;
     }
 
+    /* Typography (#14) & Visited Link Dot Marker (#15). */
+    html.nova-site-bing.nova-serp body #b_results li.b_algo h2,
     html.nova-site-bing.nova-serp body #b_results li.b_algo h2 a,
-    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card h3 a,
-    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card h3 a :not(em),
+    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card :is(h3, .c-title, .t),
+    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card :is(h3, .c-title, .t) :is(a, a *, em, strong),
     html.nova-site-google.nova-serp body #rso .nova-g-card h3 {
         color: var(--nova-title) !important;
         font-weight: 600 !important;
     }
+    /* Privacy-safe visited dot indicator: opaque card color when unvisited, visited tint when visited. */
+    html.nova-site-bing.nova-serp body #b_results li.b_algo h2 a::after,
+    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card h3 a::after,
+    html.nova-site-google.nova-serp body #rso .nova-g-card a h3::after {
+        display: inline-block !important;
+        content: "•" !important;
+        margin-left: 5px !important;
+        font-size: 0.72em !important;
+        line-height: 1 !important;
+        vertical-align: middle !important;
+        font-weight: 700 !important;
+        text-decoration: none !important;
+        color: var(--nova-card) !important;
+        pointer-events: none !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li:is(.nova-hero-card, .b_top) h2 a::after,
+    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card.nova-hero-card h3 a::after {
+        color: var(--nova-hero) !important;
+    }
     html.nova-site-bing.nova-serp body #b_results li.b_algo h2 a:visited,
     html.nova-site-baidu.nova-serp body #content_left .nova-bd-card h3 a:visited,
+    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card h3 a:visited *,
     html.nova-site-google.nova-serp body #rso .nova-g-card a:visited h3 {
         color: var(--nova-title-visited) !important;
     }
-    /* Smooth CJK consecutive keyword highlights without heavy dark/gray blocks. */
+    html.nova-site-bing.nova-serp body #b_results li.b_algo h2 a:visited::after,
+    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card h3 a:visited::after,
+    html.nova-site-google.nova-serp body #rso .nova-g-card a:visited h3::after {
+        color: var(--nova-title-visited) !important;
+    }
+
+    /* Body line-height ~1.65 & tabular numerals for dates and result counts (#14). */
+    html.nova-site-bing.nova-serp body #b_results .b_algo .b_caption p,
+    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card :is(.c-abstract, p, [class*="content-text"]),
+    html.nova-site-google.nova-serp body #rso .nova-g-card :is(.VwiC3b, [data-sncf], p) {
+        line-height: 1.65 !important;
+        color: var(--nova-muted) !important;
+    }
+    html.nova-serp body :is(#b_tween, .sb_count, #result-stats, .nums, .nums_text, .head_nums_cont_outer, .news_dt, .b_factrow, .c-color-gray2, .LEwnzc, .MUxGbd, #nova-quickbar, .nova-pag-capsule, .b_pag, #page, #botstuff [role="navigation"]) {
+        font-variant-numeric: tabular-nums !important;
+    }
+    /* Result count row left-margin aligned flush with cards (#14). */
+    html.nova-site-bing.nova-serp body #b_tween {
+        padding: 4px 2px 12px !important;
+        margin: 0 !important;
+    }
+    html.nova-site-google.nova-serp body #appbar {
+        width: min(1440px, 100%) !important;
+        max-width: 1440px !important;
+        margin: 0 auto !important;
+        padding: 4px 24px 0 !important;
+        box-sizing: border-box !important;
+        border-bottom: none !important;
+    }
+    html.nova-site-google.nova-serp.nova-single body #appbar {
+        width: min(760px, 100%) !important;
+    }
+    html.nova-site-google.nova-serp body #result-stats {
+        margin: 0 !important;
+        padding: 4px 2px !important;
+        color: var(--nova-muted) !important;
+    }
+    html.nova-site-baidu.nova-serp body :is(.head_nums_cont_outer, .hint_common_restop, #header_top_bar),
+    html.nova-site-baidu.nova-serp body #wrapper :is(.head_nums_cont_outer, .head_nums_cont_outer .nums, .head_nums_cont_outer .search_tool_conter) {
+        position: static !important;
+        left: auto !important;
+        width: min(1440px, 100%) !important;
+        max-width: 1440px !important;
+        margin: 0 auto !important;
+        padding: 4px 24px 0 !important;
+        box-sizing: border-box !important;
+        color: var(--nova-muted) !important;
+    }
+
+    /* Unified muted source rows & URLs — prevent AC cyan/green/blue leaks & Google cold-start black text (#3). */
+    html.nova-site-google.nova-serp body .nova-g-card :is(cite, cite *, .VuuXrf, .byrV5b, .qLRx3b, .tjvcx, .ylgVCe, .notranslate cite, .yuRUbf span:not(:has(h3)), .f13, .f13 a),
+    html.nova-site-bing.nova-serp body #b_results .b_algo .b_tpcn :is(.tptt, .tpmeta, .b_attribution, cite, cite *, span),
+    html.nova-site-baidu.nova-serp body #content_left .nova-bd-card :is(.c-showurl, .c-showurl *, .cosc-source, .cosc-source-text, [class*="source-text"], .f13, .f13 a:not(.m), h3 ~ span) {
+        color: var(--nova-muted) !important;
+    }
+    /* Secondary links inside cards use muted text (accent on hover) so only titles claim primary accent (#3). */
+    html.nova-site-google.nova-serp body .MjjYud :is(div[two-child], .A6K0A) a:not(:has(h3)),
+    html.nova-site-baidu.nova-serp body #wrapper #content_left .nova-bd-card :is(.f13 a, .subLink_factory a, .c-tabs-content a, .c-span18 a:not(:has(em))) {
+        color: var(--nova-muted) !important;
+    }
+    html.nova-site-google.nova-serp body .MjjYud :is(div[two-child], .A6K0A) a:not(:has(h3)):hover,
+    html.nova-site-baidu.nova-serp body #wrapper #content_left .nova-bd-card :is(.f13 a, .subLink_factory a, .c-tabs-content a):hover {
+        color: var(--nova-accent) !important;
+    }
+
+    /* Keyword highlight (#8): rounded highlighter in snippets, bold-only (no box) in titles & URL breadcrumbs. */
     html.nova-site-bing.nova-serp body #b_results strong,
     html.nova-site-baidu.nova-serp body #content_left em,
-    html.nova-site-google.nova-serp body #center_col em {
-        background-color: rgba(var(--nova-accent-rgb), 0.14) !important;
+    html.nova-site-google.nova-serp body #center_col em,
+    html.nova-site-google.nova-serp body div[two-father] em {
+        font-style: normal !important;
+        background-color: rgba(var(--nova-accent-rgb), 0.15) !important;
         color: var(--nova-text) !important;
-        border-radius: 4px !important;
-        padding: 0 0.14em !important;
+        border-radius: 3.5px !important;
+        padding: 1px 4px !important;
+        font-weight: 600 !important;
+        box-decoration-break: clone !important;
+        -webkit-box-decoration-break: clone !important;
     }
     html.nova-site-bing.nova-serp body #b_results strong + strong,
     html.nova-site-baidu.nova-serp body #content_left em + em,
     html.nova-site-google.nova-serp body #center_col em + em {
-        margin-left: -0.14em !important;
+        margin-left: -3px !important;
         border-top-left-radius: 0 !important;
         border-bottom-left-radius: 0 !important;
     }
+    html.nova-site-bing.nova-serp body #b_results :is(h2, .b_tpcn, .b_attribution, cite) :is(strong, b, em),
+    html.nova-site-baidu.nova-serp body #content_left :is(h3, .c-title, .t, .c-showurl, .cosc-source, .cosc-source-text, .f13, cite) :is(em, strong, b),
+    html.nova-site-google.nova-serp body #center_col :is(h3, cite, .byrV5b, .qLRx3b, .tjvcx, .VuuXrf, .ylgVCe) :is(em, strong, b) {
+        background: transparent !important;
+        background-color: transparent !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        border-radius: 0 !important;
+        color: inherit !important;
+        font-weight: 600 !important;
+    }
+
+    /* Bing AI Overview / Answer body text (#9): readable primary text, accent only on bold keywords & Read More links. */
+    html.nova-site-bing.nova-serp body #b_results > li.b_ans :is(p, div, span, li):not(a):not(strong):not(b) {
+        color: var(--nova-text) !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_ans :is(.b_attribution, cite, .b_tpcn, .b_tpcn *) {
+        color: var(--nova-muted) !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_ans :is(strong, b) {
+        color: var(--nova-accent) !important;
+        background: transparent !important;
+        padding: 0 !important;
+        font-weight: 600 !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_ans a {
+        color: var(--nova-accent) !important;
+    }
+
     /* Keep native filter menus & dropdowns readable under manual light/dark overrides. */
     html.nova-site-google.nova-serp body :is(#hdtbMenus, g-menu, g-popup > div[jsname]),
     html.nova-site-bing.nova-serp body :is(#hbsettings, #id_d, .hb_section) {
@@ -2846,8 +3227,8 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         background-color: transparent !important;
         box-shadow: none !important;
     }
-    /* Google AI Overview cold-start resilience: override light-HTML server variables (--m3c*, citation pills, code, source cards) before Client-Hints refresh. */
-    html.nova-site-google.nova-serp :is(body, #eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone, .M8OgIe, .LT6XE, .WaaZC, [data-subtree], [style*="--m3c"]) {
+    /* Google AI Overview cold-start resilience: override light-HTML server variables & ALL inner div/span text! */
+    html.nova-site-google.nova-serp :is(body, #eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone, .M8OgIe, .LT6XE, .WaaZC, .Fzsovc, .Y3BBE, .f5cPye, [data-subtree], [style*="--m3c"]) {
         --xhUGwc: var(--nova-hero) !important;
         --V9ysqf: var(--nova-hero) !important;
         --m3c1: var(--nova-accent) !important;
@@ -2872,8 +3253,17 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         --m3c23: var(--nova-visited) !important;
         --Yi4Nb: transparent !important;
     }
-    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(p, li, ul, ol, h1, h2, h3, h4, b, strong, .WaaZC, .rPeykc, [data-huuid]) {
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(div, span, p, li, ul, ol, td, th, h1, h2, h3, h4, b, strong, .WaaZC, .rPeykc, .Y3BBE, .T286Pc, .f5cPye, [data-huuid]) {
         color: var(--nova-text) !important;
+    }
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(h1, h2, h3, h4) {
+        font-weight: 600 !important;
+    }
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(p, li, .Y3BBE, .f5cPye) {
+        line-height: 1.65 !important;
+    }
+    html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(cite, .VuuXrf) {
+        color: var(--nova-muted) !important;
     }
     html.nova-site-google.nova-serp body :is(#eKIzJc, .YzCcne, .nova-g-ai, .nova-g-ai-standalone) :is(mark, .mark, .P8ujBc, .uceeHb) {
         color: var(--nova-text) !important;
@@ -2901,14 +3291,16 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         border: 1px solid var(--nova-card-line);
     }
     html.nova-serp #nova-fab {
-        background: var(--nova-card);
-        border: 1px solid var(--nova-card-line);
-        color: var(--nova-text);
+        background: color-mix(in srgb, var(--nova-card) 80%, transparent);
+        border: 1px solid transparent;
+        color: var(--nova-muted);
     }
-    html.nova-serp #nova-fab:hover {
+    html.nova-serp #nova-fab:hover,
+    html.nova-serp #nova-fab:focus-visible {
         background: linear-gradient(var(--nova-card), var(--nova-card)) padding-box,
                     var(--nova-glow-border) border-box;
         border-color: transparent;
+        color: var(--nova-text);
         box-shadow: var(--nova-shadow-hover);
     }
     html.nova-serp #nova-fab[aria-expanded="true"] {
@@ -2974,6 +3366,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         const message = `${columns === 1 ? '单列' : columns + '列'} · ${columns !== requested ? '手机／窄屏自动收为单列' : root.dataset.novaLayoutSource === 'ac' ? '跟随 AC 设置' : 'Nova 布局'}`;
         if (note && note.textContent !== message) note.textContent = message;
         if (SITE_KEY === 'google') syncGoogleLayoutOwnership();
+        scheduleMasonrySync();
     }
 
     const googleLayoutOriginals = new Map();
@@ -3048,8 +3441,132 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         }
     }
 
-    function syncLayoutSurfaces() {
+    let masonryRaf = null;
+    let masonryResizeObserver = null;
+    const observedMasonryItems = new WeakSet();
+
+    function collectMasonryItems(node, out = []) {
+        if (!node?.children) return out;
+        for (const child of node.children) {
+            if (child.nodeType !== 1) continue;
+            const cs = getComputedStyle(child);
+            if (cs.display === 'none') continue;
+            if (cs.display === 'contents') collectMasonryItems(child, out);
+            else out.push(child);
+        }
+        return out;
+    }
+
+    function syncMasonryGrid() {
+        masonryRaf = null;
         const root = document.documentElement;
+        const grids = [...document.querySelectorAll('.nova-results-grid')];
+        const multiCol = root.classList.contains('nova-serp') && root.classList.contains('nova-wide') && Number(root.dataset.novaColumns || 1) >= 2;
+        if (!multiCol) {
+            grids.forEach(grid => {
+                grid.classList.remove('nova-masonry-active');
+                grid.querySelectorAll('[data-nova-span]').forEach(el => {
+                    el.style.removeProperty('grid-row-end');
+                    delete el.dataset.novaSpan;
+                });
+            });
+            return;
+        }
+        const gap = root.classList.contains('nova-compact') ? 14 : 18;
+        for (const grid of grids) {
+            grid.classList.add('nova-masonry-active');
+            const items = collectMasonryItems(grid);
+            const measurements = items.map(el => ({ el, h: el.getBoundingClientRect().height }));
+            for (const { el, h } of measurements) {
+                if (h <= 0) continue;
+                const span = Math.max(1, Math.ceil(h + gap));
+                const val = `span ${span}`;
+                if (el.dataset.novaSpan !== String(span)) {
+                    el.dataset.novaSpan = String(span);
+                    el.style.setProperty('grid-row-end', val, 'important');
+                }
+                if (typeof ResizeObserver === 'function' && !observedMasonryItems.has(el)) {
+                    observedMasonryItems.add(el);
+                    if (!masonryResizeObserver) masonryResizeObserver = new ResizeObserver(scheduleMasonrySync);
+                    masonryResizeObserver.observe(el);
+                }
+            }
+        }
+    }
+
+    function scheduleMasonrySync() {
+        if (masonryRaf === null) masonryRaf = requestAnimationFrame(syncMasonryGrid);
+    }
+
+    function syncSnippetClamps() {
+        if (!document.documentElement.classList.contains('nova-serp')) return;
+        const container = document.querySelector(adapter.resultsSelector);
+        if (!container) return;
+        const cards = SITE_KEY === 'bing'
+            ? [...container.querySelectorAll(':scope > li.b_algo:not(.nova-hero-card):not(.b_top)')]
+            : SITE_KEY === 'baidu'
+            ? [...container.querySelectorAll('.nova-bd-card:not(.nova-hero-card)')]
+            : [...container.querySelectorAll('.nova-g-card:not(.nova-g-ai):not(.nova-fullspan)')];
+
+        const targets = [];
+        for (const card of cards) {
+            if (card.querySelector('table, .nova-baike-grid, .nova-img-grid')) continue;
+            const snippet = SITE_KEY === 'bing'
+                ? card.querySelector('.b_caption p, p.b_lineclamp2, p.b_lineclamp3, p.b_lineclamp4')
+                : SITE_KEY === 'baidu'
+                ? card.querySelector('.c-abstract, [class*="content-text"]:not(:has(div, table))')
+                : card.querySelector('.VwiC3b, [data-sncf="1"], .tF2Cxc > p');
+            if (!snippet) continue;
+            snippet.classList.add('nova-snippet-clamp');
+            targets.push({ card, snippet });
+        }
+
+        // Batched read phase to check overflow after 3-line clamp applies.
+        const overflowing = targets.filter(({ snippet }) =>
+            snippet.classList.contains('is-expanded') || (snippet.clientHeight > 0 && snippet.scrollHeight > snippet.clientHeight + 4)
+        );
+
+        for (const { card, snippet } of overflowing) {
+            if (!snippet.dataset.novaHoverBound) {
+                snippet.dataset.novaHoverBound = '1';
+                let hoverTimer = null;
+                card.addEventListener('mouseenter', () => {
+                    if (matchMedia('(pointer: coarse)').matches || snippet.classList.contains('is-expanded')) return;
+                    clearTimeout(hoverTimer);
+                    hoverTimer = setTimeout(() => {
+                        snippet.classList.add('is-hover-expanded');
+                        scheduleMasonrySync();
+                    }, 320);
+                });
+                card.addEventListener('mouseleave', () => {
+                    clearTimeout(hoverTimer);
+                    if (snippet.classList.contains('is-hover-expanded')) {
+                        snippet.classList.remove('is-hover-expanded');
+                        scheduleMasonrySync();
+                    }
+                });
+            }
+            if (!card.querySelector('.nova-snippet-toggle')) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'nova-snippet-toggle';
+                btn.setAttribute('aria-expanded', 'false');
+                btn.textContent = '展开';
+                btn.addEventListener('click', ev => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const open = snippet.classList.toggle('is-expanded');
+                    snippet.classList.remove('is-hover-expanded');
+                    btn.setAttribute('aria-expanded', String(open));
+                    btn.textContent = open ? '收起' : '展开';
+                    scheduleMasonrySync();
+                });
+                snippet.insertAdjacentElement('afterend', btn);
+            }
+        }
+    }
+
+    function syncLayoutSurfaces() {
         const container = document.querySelector(adapter.resultsSelector);
         if (!container) return;
         if (SITE_KEY === 'google') {
@@ -3066,6 +3583,8 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             });
         }
         syncKnowledgePanel();
+        syncSnippetClamps();
+        syncMasonryGrid();
     }
 
     const layoutCSS = `
@@ -3134,16 +3653,113 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         padding: 0 !important; margin: 0 !important; float: none !important;
         height: auto !important; transform: none !important; box-sizing: border-box !important;
     }
-    html.nova-site-bing.nova-serp body #b_results.nova-results-grid > li,
+    html.nova-site-bing.nova-serp body #b_content #b_results.nova-results-grid.nova-masonry-active,
+    html.nova-site-baidu.nova-serp body #container #content_left.nova-results-grid.nova-masonry-active,
+    html.nova-site-google.nova-serp body #center_col #rso.nova-results-grid.nova-masonry-active {
+        grid-auto-rows: 1px !important;
+        row-gap: 0px !important;
+        column-gap: 20px !important;
+        grid-auto-flow: row !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results.nova-results-grid:not(.nova-masonry-active) > li,
+    html.nova-site-baidu.nova-serp body #content_left.nova-results-grid:not(.nova-masonry-active) .nova-bd-card,
+    html.nova-site-google.nova-serp body #rso.nova-results-grid:not(.nova-masonry-active) .nova-g-card {
+        grid-row: auto !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results.nova-results-grid > li:not(.b_pag),
     html.nova-site-baidu.nova-serp body #content_left.nova-results-grid .nova-bd-card,
     html.nova-site-google.nova-serp body #rso.nova-results-grid .nova-g-card {
-        grid-column: auto !important; grid-row: auto !important;
+        grid-column: auto !important;
         align-self: start !important; width: 100% !important; min-width: 0 !important;
         max-width: 100% !important; min-height: 0 !important; height: auto !important;
         margin: 0 !important; float: none !important; box-sizing: border-box !important;
         overflow-wrap: anywhere;
     }
-    html.nova-site-bing.nova-serp body #b_content #b_results.nova-results-grid > li:not(#b_msg):not(#mfa_root) {
+
+    /* 3-line default snippet clamp + expand button (#1). */
+    html.nova-serp .nova-snippet-clamp:not(.is-expanded):not(.is-hover-expanded) {
+        display: -webkit-box !important;
+        -webkit-box-orient: vertical !important;
+        -webkit-line-clamp: 3 !important;
+        line-clamp: 3 !important;
+        overflow: hidden !important;
+        max-height: calc(1.65em * 3 + 2px) !important;
+    }
+    html.nova-serp .nova-snippet-clamp.is-expanded,
+    html.nova-serp .nova-snippet-clamp.is-hover-expanded {
+        display: block !important;
+        -webkit-line-clamp: unset !important;
+        line-clamp: unset !important;
+        max-height: none !important;
+        overflow: visible !important;
+    }
+    .nova-snippet-toggle {
+        appearance: none; border: none; background: transparent;
+        color: var(--nova-accent); font: 600 12px/1.4 var(--nova-font);
+        padding: 2px 6px; margin: 4px 0 0 -6px; border-radius: var(--nova-radius-pill);
+        cursor: pointer; display: inline-flex; align-items: center; gap: 3px;
+    }
+    .nova-snippet-toggle:hover {
+        background: var(--nova-hover);
+    }
+
+    /* Result card thumbnails (#10): fixed 88x88, 12px radius, vertically centered on right with inner padding gap. */
+    html.nova-site-bing.nova-serp body #b_results > li.b_algo:not(.nova-hero-card) :is(.b_caption, .b_imgcap_altitle):has(> :is(.cico, .b_imgcap_img, .mc_vtvc_th)) {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 16px !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_algo:not(.nova-hero-card) :is(.b_caption, .b_imgcap_altitle) > :is(.cico, .b_imgcap_img, .mc_vtvc_th) {
+        order: 2 !important;
+        flex: 0 0 88px !important;
+        width: 88px !important;
+        height: 88px !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        float: none !important;
+        position: static !important;
+        border-radius: 12px !important;
+        overflow: hidden !important;
+        background: var(--nova-inset) !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_algo:not(.nova-hero-card) :is(.b_caption, .b_imgcap_altitle) > :is(.cico, .b_imgcap_img, .mc_vtvc_th) img {
+        width: 88px !important;
+        height: 88px !important;
+        max-width: none !important;
+        object-fit: cover !important;
+        border-radius: 12px !important;
+        display: block !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_algo:not(.nova-hero-card) :is(.b_caption, .b_imgcap_altitle) > :not(.cico):not(.b_imgcap_img):not(.mc_vtvc_th) {
+        flex: 1 1 auto !important;
+        min-width: 0 !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_algo:not(.nova-hero-card) > .cico {
+        float: right !important;
+        width: 88px !important;
+        height: 88px !important;
+        margin: 4px 0 8px 16px !important;
+        right: auto !important;
+        position: relative !important;
+        border-radius: 12px !important;
+        overflow: hidden !important;
+    }
+    html.nova-site-bing.nova-serp body #b_results > li.b_algo:not(.nova-hero-card) > .cico img {
+        width: 88px !important;
+        height: 88px !important;
+        object-fit: cover !important;
+        border-radius: 12px !important;
+    }
+    html.nova-site-google.nova-serp body #rso .nova-g-card:not(.nova-g-ai) :is(.Z26q7c, .uhHOwf):has(img) {
+        border-radius: 12px !important;
+        overflow: hidden !important;
+    }
+    html.nova-site-google.nova-serp body #rso .nova-g-card:not(.nova-g-ai) :is(.Z26q7c, .uhHOwf) img {
+        border-radius: 12px !important;
+        object-fit: cover !important;
+    }
+    html.nova-site-bing.nova-serp body #b_content #b_results.nova-results-grid > li:not(#b_msg):not(#mfa_root):not(.b_pag) {
         width: 100% !important; max-width: 100% !important; min-width: 0 !important;
         height: auto !important; min-height: 0 !important; align-self: start !important;
         margin: 0 !important;
@@ -3198,7 +3814,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         }
         syncBaiduHeaderMetrics();
     }
-    // Keep the engine's actual nodes and handlers; repair layout boxes only.
+    // Keep the engine's actual nodes and handlers; repair layout boxes and text-only logo fallback.
     function repairBaiduHeader() {
         if (SITE_KEY !== 'baidu') return;
         const head = document.getElementById('head');
@@ -3211,18 +3827,56 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             });
             inputArea.classList.add('nova-bd-searchbox');
         }
+        const logo = head.querySelector('#result_logo, .result_logo');
+        if (logo) {
+            const imgs = [...logo.querySelectorAll('img')];
+            const hasNativeGraphic = imgs.length > 0 || Boolean(logo.querySelector('svg:not(.nova-bd-logo-svg)'));
+            if (hasNativeGraphic) {
+                logo.classList.add('nova-bd-logo-graphic');
+                logo.classList.remove('nova-bd-logo-vector');
+                logo.querySelector('.nova-bd-logo-svg')?.remove();
+                // Keep only one visible native logo image if Baidu ships light+dark duplicates.
+                if (imgs.length > 1) {
+                    imgs.forEach((img, idx) => img.classList.toggle('nova-bd-logo-dup', idx > 0));
+                }
+            } else if (!logo.querySelector('.nova-bd-logo-svg')) {
+                logo.classList.add('nova-bd-logo-vector');
+                logo.classList.remove('nova-bd-logo-graphic');
+                const label = (logo.textContent || '百度').trim() || '百度';
+                logo.textContent = '';
+                logo.insertAdjacentHTML('afterbegin',
+                    `<svg class="nova-bd-logo-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/><circle cx="9.2" cy="9.5" r="1" fill="currentColor" stroke="none"/><circle cx="12.8" cy="9.5" r="1" fill="currentColor" stroke="none"/><path d="M9.2 13c.5.7 1.1 1 1.8 1s1.3-.3 1.8-1"/></svg><span class="nova-bd-logo-text">${label.replace(/[<>&"]/g, '')}</span>`
+                );
+            }
+        }
         syncBaiduHeaderMetrics();
     }
 
     const baiduRepairCSS = `
+    html.nova-site-baidu.nova-serp body,
+    html.nova-site-baidu.nova-serp body :is(#wrapper, #wrapper_wrapper, .pc-fresh-wrapper, .wrapper_new) {
+        margin-inline: 0 !important;
+        padding-inline: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        width: 100% !important;
+        transform: none !important;
+        box-sizing: border-box !important;
+    }
     html.nova-site-baidu.nova-serp body #head,
+    html.nova-site-baidu.nova-serp body #wrapper #head,
+    html.nova-site-baidu.nova-serp body .wrapper_new #head,
+    html.nova-site-baidu.nova-serp body #head.fix-head,
     html.nova-site-baidu.nova-serp body #head.head-min-width-1200 {
         position: fixed !important; inset: 0 0 auto 0 !important;
+        left: 0 !important; right: 0 !important; top: 0 !important;
         transform: none !important; min-width: 0 !important; width: 100% !important;
-        height: auto !important; min-height: 76px !important; max-height: none !important;
+        height: auto !important; min-height: 72px !important; max-height: none !important;
         display: flex !important; align-items: center !important; justify-content: center !important;
         flex-wrap: wrap !important; gap: 12px 18px !important;
-        padding: 12px 24px !important; margin: 0 !important; box-sizing: border-box !important;
+        padding: 12px 28px !important; margin: 0 !important; box-sizing: border-box !important;
         z-index: 1000 !important; animation: none !important;
     }
     html.nova-site-baidu.nova-serp body #head :is(.head_wrapper, .s_form, .s_form_wrapper),
@@ -3231,11 +3885,13 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
     }
     @media (min-width: 701px) {
         html.nova-site-baidu.nova-serp body #head,
+        html.nova-site-baidu.nova-serp body #wrapper #head,
+        html.nova-site-baidu.nova-serp body .wrapper_new #head,
         html.nova-site-baidu.nova-serp body #head.head-min-width-1200 {
             display: grid !important;
-            grid-template-columns: auto minmax(260px, 760px) auto !important;
+            grid-template-columns: minmax(96px, 1fr) minmax(320px, var(--nova-search-max-w, 720px)) minmax(96px, 1fr) !important;
             align-items: center !important;
-            justify-content: space-between !important;
+            justify-content: stretch !important;
             column-gap: 18px !important; row-gap: 0 !important;
             flex-wrap: nowrap !important;
         }
@@ -3245,9 +3901,10 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         }
         html.nova-site-baidu.nova-serp body #head .head_wrapper .chat-input-anchor,
         html.nova-site-baidu.nova-serp body #head .chat-input-anchor,
-        html.nova-site-baidu.nova-serp body #head #form {
+        html.nova-site-baidu.nova-serp body #head #form:not(.chat-input-anchor *) {
             grid-column: 2 !important; grid-row: 1 !important;
-            width: 100% !important; max-width: 760px !important; justify-self: center !important;
+            width: 100% !important; max-width: var(--nova-search-max-w, 720px) !important;
+            min-width: 0 !important; justify-self: center !important;
         }
         html.nova-site-baidu.nova-serp body #head #u,
         html.nova-site-baidu.nova-serp body #head .head_wrapper #u {
@@ -3255,56 +3912,115 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             justify-self: end !important; flex-wrap: nowrap !important; white-space: nowrap !important;
         }
     }
-    html.nova-site-baidu.nova-serp body #head :is(#result_logo, .result_logo) {
-        position: static !important; inset: auto !important; transform: none !important;
-        order: 1 !important; flex: 0 0 100px !important; width: 100px !important; max-width: 100px !important;
-        min-width: 0 !important; height: 42px !important; margin: 0 !important; padding: 0 !important;
+    @media (min-width: 701px) and (max-width: 1080px) {
+        html.nova-site-baidu.nova-serp body #head,
+        html.nova-site-baidu.nova-serp body #wrapper #head,
+        html.nova-site-baidu.nova-serp body #head.head-min-width-1200 {
+            grid-template-columns: auto minmax(260px, 1fr) auto !important;
+        }
     }
-    html.nova-site-baidu.nova-serp body #head :is(#result_logo, .result_logo) img { max-width: 100px !important; height: auto !important; }
+    html.nova-site-baidu.nova-serp body #head :is(#result_logo, .result_logo) {
+        position: static !important; inset: auto !important; left: auto !important; top: auto !important;
+        transform: none !important; order: 1 !important;
+        flex: 0 0 auto !important; width: auto !important; min-width: 78px !important; max-width: 124px !important;
+        height: 40px !important; margin: 0 !important; padding: 0 4px !important;
+        display: inline-flex !important; align-items: center !important; gap: 7px !important;
+        color: var(--nova-text) !important; text-decoration: none !important; overflow: visible !important;
+    }
+    html.nova-site-baidu.nova-serp body #head :is(#result_logo, .result_logo) img {
+        max-width: 104px !important; max-height: 32px !important; width: auto !important; height: auto !important;
+        object-fit: contain !important; display: block !important; margin: 0 !important;
+    }
+    html.nova-site-baidu.nova-serp body #head :is(#result_logo, .result_logo) img.nova-bd-logo-dup {
+        display: none !important;
+    }
+    html.nova-site-baidu.nova-serp body #head :is(#result_logo, .result_logo).nova-bd-logo-vector {
+        color: var(--nova-text) !important;
+        font: 600 17px/1 var(--nova-font) !important;
+        letter-spacing: 0.02em !important;
+    }
+    html.nova-site-baidu.nova-serp body #head :is(#result_logo, .result_logo) .nova-bd-logo-svg {
+        color: var(--nova-accent) !important;
+        flex-shrink: 0 !important;
+    }
     html.nova-site-baidu.nova-serp body #head .head_wrapper .chat-input-anchor,
     html.nova-site-baidu.nova-serp body #head .chat-input-anchor,
-    html.nova-site-baidu.nova-serp body #head #form {
-        position: relative !important; inset: auto !important; transform: none !important;
-        order: 2 !important; flex: 1 1 420px !important; width: auto !important;
-        min-width: 0 !important; max-width: 760px !important; height: auto !important;
+    html.nova-site-baidu.nova-serp body #head #form:not(.chat-input-anchor *) {
+        position: relative !important; inset: auto !important; left: auto !important; top: auto !important;
+        transform: none !important; order: 2 !important;
+        flex: 1 1 420px !important; width: 100% !important;
+        min-width: 0 !important; max-width: var(--nova-search-max-w, 720px) !important; height: auto !important;
         margin: 0 !important; box-sizing: border-box !important;
+    }
+    html.nova-site-baidu.nova-serp body #head #form.nova-bd-searchbox,
+    html.nova-site-baidu.nova-serp body #head .chat-input-anchor #form {
+        display: flex !important; align-items: center !important; flex-wrap: nowrap !important;
+        gap: 8px !important; width: 100% !important; max-width: none !important;
+        min-height: 48px !important; padding: 4px 6px 4px 18px !important; box-sizing: border-box !important;
     }
     html.nova-site-baidu.nova-serp body #head .chat-input-anchor #form,
     html.nova-site-baidu.nova-serp body #head .nova-bd-searchbox :is(form, div, span):not(.nova-bd-submit):not(#su):not(#chat-submit-button):not(.s_btn):not([class*="submit"]) {
         background: transparent !important; background-color: transparent !important;
         background-image: none !important; border: none !important; box-shadow: none !important;
     }
-    html.nova-site-baidu.nova-serp body #head .chat-input-anchor #form {
-        width: 100% !important; max-width: none !important; flex: none !important;
+    html.nova-site-baidu.nova-serp body #head .nova-bd-searchbox .s_ipt_wr {
+        flex: 1 1 auto !important; width: auto !important; min-width: 0 !important;
+        display: flex !important; align-items: center !important; height: auto !important;
+        margin: 0 !important; padding: 0 !important;
+    }
+    html.nova-site-baidu.nova-serp body #head .nova-bd-searchbox .s_btn_wr {
+        flex: 0 0 auto !important; width: auto !important; height: auto !important;
+        margin: 0 !important; padding: 0 !important; display: inline-flex !important; align-items: center !important;
     }
     html.nova-site-baidu.nova-serp body #head .nova-bd-searchbox :is(#kw, input[type="text"], textarea) {
+        flex: 1 1 auto !important; width: 100% !important;
         background: transparent !important; background-color: transparent !important; border: none !important; outline: none !important;
         box-shadow: none !important; color: var(--nova-text) !important; caret-color: var(--nova-accent) !important;
         font-family: var(--nova-font) !important; font-size: 16px !important;
-        line-height: 24px !important; min-width: 0 !important; box-sizing: border-box !important;
+        line-height: 24px !important; min-width: 0 !important; margin: 0 !important; padding: 6px 0 !important; box-sizing: border-box !important;
     }
     html.nova-site-baidu.nova-serp body #head .nova-bd-searchbox textarea {
-        resize: none !important; min-height: 44px !important; max-height: 144px !important;
-        padding: 10px 0 !important;
+        resize: none !important; min-height: 38px !important; max-height: 144px !important;
+        padding: 7px 0 !important;
+    }
+    html.nova-site-baidu.nova-serp body #head .nova-bd-submit,
+    html.nova-site-baidu.nova-serp body #head #su,
+    html.nova-site-baidu.nova-serp body #head #chat-submit-button {
+        flex: 0 0 auto !important;
+        display: inline-flex !important; align-items: center !important; justify-content: center !important;
+        width: auto !important; min-width: 88px !important; height: 36px !important;
+        padding: 0 18px !important; margin: 0 !important;
+        border-radius: var(--nova-radius-pill) !important;
+        background: var(--nova-accent-soft) !important;
+        background-color: var(--nova-accent-soft) !important;
+        background-image: none !important;
+        color: var(--nova-on-accent-soft) !important;
+        border: 1px solid rgba(var(--nova-accent-rgb), 0.35) !important;
+        font: 600 13.5px/1 var(--nova-font) !important;
+        white-space: nowrap !important; text-indent: 0 !important; overflow: visible !important;
+        box-sizing: border-box !important; cursor: pointer !important;
+    }
+    html.nova-site-baidu.nova-serp body #head :is(.nova-bd-submit, #su, #chat-submit-button):hover {
+        background-color: rgba(var(--nova-accent-rgb), 0.24) !important;
     }
     html.nova-site-baidu.nova-serp body #head #chat-input-main {
         position: relative !important; inset: auto !important; transform: none !important;
         width: 100% !important; min-width: 0 !important; max-width: 100% !important;
         background: transparent !important; box-shadow: none !important; border: none !important;
     }
-    html.nova-site-baidu.nova-serp body #head .nova-bd-searchbox :is(.s_ipt_wr, .s_btn_wr) {
-        background: transparent !important; box-shadow: none !important; border: none !important;
-    }
     html.nova-site-baidu.nova-serp body #head #u,
     html.nova-site-baidu.nova-serp body #head .head_wrapper #u {
         position: static !important; inset: auto !important; transform: none !important;
         order: 3 !important; flex: 0 1 auto !important; max-width: 100% !important;
-        margin: 0 !important; padding: 0 !important; height: auto !important;
+        margin: 0 !important; padding: 0 !important; height: auto !important; gap: 8px !important;
         display: flex !important; flex-wrap: wrap !important; align-items: center !important; justify-content: flex-end !important;
     }
+    html.nova-site-baidu.nova-serp body #head #u > :is(a, span, div) {
+        border-color: var(--nova-card-line) !important;
+    }
     html.nova-site-baidu.nova-serp body #head #u :is(#s-top-loginbtn, .s-top-login-btn, a[name="tj_login"], a[href*="passport.baidu.com"]) {
-        background: var(--nova-accent) !important; background-color: var(--nova-accent) !important;
-        color: var(--nova-on-accent) !important; border: none !important;
+        background: var(--nova-accent-soft) !important; background-color: var(--nova-accent-soft) !important;
+        color: var(--nova-on-accent-soft) !important; border: 1px solid rgba(var(--nova-accent-rgb), 0.35) !important;
         border-radius: var(--nova-radius-pill) !important; padding: 6px 16px !important; font-weight: 600 !important;
     }
     html.nova-site-baidu.nova-serp body #s_tab {
@@ -3698,11 +4414,13 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
     }
     `;
 
-    // Search engine UX enhancements:
+    // Search engine UX enhancements (1.5.0):
     // 1. Direct Clean URLs (Bing /ck/a Base64URL decode, Google /url & rwt strip, Baidu mu upgrade)
-    // 2. Quick Engine Switcher + Unified Time Range Filter (#nova-quickbar)
-    // 3. Ad & Noise Cleanup + Custom Domain Blocker (with subtle hover-only card mute button)
-    // 4. Keyboard SERP Navigation (j / k / / / Enter / O / n / p + Alt+1/2/3 engine jump)
+    // 2. Single-Row Quick Bar: Left Engine Switcher + Right Time Dropdown Capsule + Quick Settings Button (#nova-quickbar)
+    // 3. Unified Card Top-Right "⋯" Menu (Translate / Copy Link / Block Domain) + Ad Cleanup & Empty State Card
+    // 4. Distinct Keyboard j/k Focus Bar, Scroll-Edge Fade Masks & Scroll-Direction Chrome/FAB Controller
+
+    const TIME_LABELS = { all: '时间不限', d: '24小时', w: '一周内', m: '一月内', y: '一年内' };
 
     function decodeBingTrackingUrl(href) {
         if (!href || !href.includes('/ck/a')) return null;
@@ -3785,6 +4503,21 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         return card.querySelector('a[href]:has(h3)') || card.querySelector('h3')?.closest('a[href]') || card.querySelector('.yuRUbf a[href]');
     }
 
+    function getCardPrimaryUrl(card) {
+        const a = getCardPrimaryAnchor(card);
+        const mu = SITE_KEY === 'baidu' ? (card.getAttribute?.('mu') || '').trim() : '';
+        if (/^https?:\/\//i.test(mu) && !/baidu\.com\/(?:s\?|link\?)/i.test(mu)) return mu;
+        const href = a?.href || a?.getAttribute('href') || '';
+        return /^https?:\/\//i.test(href) ? href : '';
+    }
+
+    function getCardTranslateUrl(card, primaryUrl) {
+        const nativeTranslate = card.querySelector('a.b_tranthis[href], a[href*="translate.google."], a[href*="microsofttranslator.com"], a[href*="bing.com/translator"]');
+        if (nativeTranslate?.href) return nativeTranslate.href;
+        if (!primaryUrl) return '';
+        return `https://translate.google.com/translate?sl=auto&tl=zh-CN&u=${encodeURIComponent(primaryUrl)}`;
+    }
+
     function extractCardDomain(card) {
         const a = getCardPrimaryAnchor(card);
         const candidates = [
@@ -3817,6 +4550,138 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
     }
 
     let lastBlockedCount = 0;
+    let openActionCard = null;
+
+    function closeAllPopovers(exceptMenu = null) {
+        document.querySelectorAll('.nova-card-menu:not([hidden])').forEach(menu => {
+            if (menu === exceptMenu) return;
+            menu.hidden = true;
+            const card = menu.closest('.nova-menu-open');
+            card?.classList.remove('nova-menu-open');
+            menu.parentElement?.querySelector('.nova-card-menu-btn')?.setAttribute('aria-expanded', 'false');
+        });
+        if (!exceptMenu) openActionCard = null;
+        const timeMenu = document.querySelector('#nova-quickbar .nova-time-menu:not([hidden])');
+        if (timeMenu && timeMenu !== exceptMenu) {
+            timeMenu.hidden = true;
+            document.querySelector('#nova-quickbar .nova-time-trigger')?.setAttribute('aria-expanded', 'false');
+        }
+        const engineMenu = document.querySelector('#nova-quickbar .nova-engine-menu:not([hidden])');
+        if (engineMenu && engineMenu !== exceptMenu) {
+            engineMenu.hidden = true;
+            document.querySelector('#nova-quickbar .nova-more-engines-trigger')?.setAttribute('aria-expanded', 'false');
+        }
+    }
+
+    function ensureCardActionMenu(card, domain) {
+        let wrap = card.querySelector(':scope > .nova-card-actions');
+        if (!wrap) {
+            wrap = document.createElement('div');
+            wrap.className = 'nova-card-actions';
+            wrap.innerHTML = `
+                <button type="button" class="nova-card-menu-btn" aria-label="卡片更多操作" aria-haspopup="menu" aria-expanded="false" title="更多操作">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+                </button>
+                <div class="nova-card-menu" role="menu" hidden>
+                    <button type="button" role="menuitem" class="nova-card-translate-btn">翻译此页</button>
+                    <button type="button" role="menuitem" class="nova-card-copy-btn">复制链接</button>
+                    <button type="button" role="menuitem" class="nova-card-block-btn"></button>
+                </div>`;
+            const trigger = wrap.querySelector('.nova-card-menu-btn');
+            const menu = wrap.querySelector('.nova-card-menu');
+            const transBtn = wrap.querySelector('.nova-card-translate-btn');
+            const copyBtn = wrap.querySelector('.nova-card-copy-btn');
+            const blockBtn = wrap.querySelector('.nova-card-block-btn');
+
+            trigger.addEventListener('click', ev => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const willOpen = menu.hidden;
+                closeAllPopovers(willOpen ? menu : null);
+                menu.hidden = !willOpen;
+                trigger.setAttribute('aria-expanded', String(willOpen));
+                card.classList.toggle('nova-menu-open', willOpen);
+                openActionCard = willOpen ? card : null;
+            });
+
+            transBtn.addEventListener('click', ev => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const url = getCardTranslateUrl(card, getCardPrimaryUrl(card));
+                closeAllPopovers();
+                if (url) window.open(url, '_blank', 'noopener');
+            });
+
+            copyBtn.addEventListener('click', async ev => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const url = getCardPrimaryUrl(card);
+                if (!url) return;
+                try {
+                    await navigator.clipboard.writeText(url);
+                    copyBtn.textContent = '已复制 ✓';
+                    setTimeout(() => { copyBtn.textContent = '复制链接'; closeAllPopovers(); }, 650);
+                } catch {
+                    closeAllPopovers();
+                }
+            });
+
+            blockBtn.addEventListener('click', ev => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const d = card.dataset.novaDomain;
+                closeAllPopovers();
+                if (d && !state.blockedDomains.includes(d)) {
+                    state.blockedDomains = normalizeDomainList([...state.blockedDomains, d]);
+                    savePreferences();
+                    applyResultFilters();
+                    updateControls();
+                    if (typeof scheduleMasonrySync === 'function') scheduleMasonrySync();
+                }
+            });
+
+            card.appendChild(wrap);
+        }
+        const blockBtn = wrap.querySelector('.nova-card-block-btn');
+        if (blockBtn) {
+            blockBtn.textContent = `屏蔽 ${domain}`;
+            blockBtn.title = `屏蔽 ${domain} 的搜索结果`;
+            blockBtn.setAttribute('aria-label', `屏蔽域名 ${domain}`);
+        }
+    }
+
+    function syncEmptyResultsState(cards, blockedCount) {
+        const rawRoot = document.querySelector(adapter.resultsSelector);
+        const root = SITE_KEY === 'google' ? (rawRoot?.id === 'rso' ? rawRoot : rawRoot?.querySelector('#rso') || rawRoot) : rawRoot;
+        const existing = document.getElementById('nova-empty-state');
+        if (!root || !document.documentElement.classList.contains('nova-serp') || isNativeMobilePage()) {
+            existing?.remove();
+            return;
+        }
+        const visibleCount = cards.filter(c => !c.classList.contains('nova-domain-blocked')).length;
+        const hasNativeEmpty = Boolean(document.querySelector('#b_results > li.b_no, #content_left .content_none, #topstuff .card-section'));
+        const hasStandaloneAi = Boolean(document.querySelector('.nova-g-ai-standalone, #eKIzJc'));
+        if (visibleCount > 0 || hasNativeEmpty || hasStandaloneAi) {
+            existing?.remove();
+            return;
+        }
+        // Only show custom empty card when all organic cards were filtered out or container is genuinely empty post-load.
+        if (cards.length === 0 && document.readyState === 'loading') return;
+        let box = existing;
+        if (!box) {
+            box = document.createElement(SITE_KEY === 'bing' ? 'li' : 'div');
+            box.id = 'nova-empty-state';
+            box.className = 'nova-empty-card nova-fullspan';
+            root.prepend(box);
+        }
+        const allBlocked = cards.length > 0 && blockedCount >= cards.length;
+        box.innerHTML = allBlocked
+            ? `<div class="nova-empty-title">本页 ${blockedCount} 条结果均已被域名规则屏蔽</div><p class="nova-empty-desc">可在外观与增强面板中调整屏蔽域名列表，或直接翻到下一页。</p><button type="button" class="nova-empty-action">管理屏蔽域名</button>`
+            : `<div class="nova-empty-title">未找到匹配的搜索结果</div><p class="nova-empty-desc">试试缩短关键词、放宽时间筛选，或用顶部快筛栏切换到其他搜索引擎。</p>`;
+        box.querySelector('.nova-empty-action')?.addEventListener('click', () => {
+            if (typeof setPanelOpen === 'function') setPanelOpen(true);
+        });
+    }
 
     function applyResultFilters() {
         if (!document.documentElement.classList.contains('nova-serp')) return;
@@ -3830,33 +4695,15 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             const hide = isDomainBlocked(domain);
             card.classList.toggle('nova-domain-blocked', hide);
             if (hide) blocked++;
-            if (!isPhoneViewport() && !card.querySelector('.nova-card-block-btn')) {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'nova-card-block-btn';
-                btn.title = `屏蔽 ${domain} 的搜索结果`;
-                btn.setAttribute('aria-label', `屏蔽域名 ${domain}`);
-                btn.textContent = '×';
-                btn.addEventListener('click', ev => {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    const d = card.dataset.novaDomain;
-                    if (d && !state.blockedDomains.includes(d)) {
-                        state.blockedDomains = normalizeDomainList([...state.blockedDomains, d]);
-                        savePreferences();
-                        applyResultFilters();
-                        updateControls();
-                    }
-                });
-                card.appendChild(btn);
-            }
+            ensureCardActionMenu(card, domain);
         }
         lastBlockedCount = blocked;
+        syncEmptyResultsState(cards, blocked);
         const note = document.getElementById('nova-block-note');
         if (note) {
             note.textContent = state.blockedDomains.length
                 ? `已配置 ${state.blockedDomains.length} 个屏蔽域名 · 本页隐藏 ${blocked} 条`
-                : '悬停结果卡片右上角点 × 可一键屏蔽内容农场域名。';
+                : '点结果卡片右上角 ⋯ 菜单可翻译、复制链接或一键屏蔽域名。';
         }
     }
 
@@ -3880,16 +4727,33 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         const cleanQ = rawQuery.replace(/\s*\bsite:\S+/gi, '').trim() || rawQuery;
         const q = encodeURIComponent(rawQuery);
         const cq = encodeURIComponent(cleanQ);
+        const siteSearchHost = SITE_KEY === 'baidu' ? 'https://www.bing.com/search?q=' : `${location.origin}/search?q=`;
         switch (target) {
             case 'bing': return `https://www.bing.com/search?q=${q}`;
             case 'baidu': return `https://www.baidu.com/s?wd=${q}`;
             case 'google': return `https://www.google.com/search?q=${q}`;
+            case 'duckduckgo': return `https://duckduckgo.com/?q=${q}`;
+            case 'perplexity': return `https://www.perplexity.ai/search?q=${q}`;
+            case 'metaso': return `https://metaso.cn/?q=${q}`;
+            case 'yandex': return `https://yandex.com/search/?text=${q}`;
             case 'github': return `https://github.com/search?q=${cq}&type=repositories`;
-            case 'zhihu': return SITE_KEY === 'baidu'
-                ? `https://www.bing.com/search?q=${encodeURIComponent(cleanQ + ' site:zhihu.com')}`
-                : `${location.origin}${SITE_KEY === 'bing' ? '/search?q=' : '/search?q='}${encodeURIComponent(cleanQ + ' site:zhihu.com')}`;
+            case 'stackoverflow': return `https://stackoverflow.com/search?q=${cq}`;
+            case 'mdn': return `https://developer.mozilla.org/zh-CN/search?q=${cq}`;
+            case 'crates': return `https://crates.io/search?q=${cq}`;
+            case 'pypi': return `https://pypi.org/search/?q=${cq}`;
+            case 'npm': return `https://www.npmjs.com/search?q=${cq}`;
+            case 'scholar': return `https://scholar.google.com/scholar?q=${cq}`;
+            case 'arxiv': return `https://arxiv.org/search/?query=${cq}&searchtype=all`;
+            case 'semanticscholar': return `https://www.semanticscholar.org/search?q=${cq}`;
+            case 'openalex': return `https://openalex.org/works?search=${cq}`;
+            case 'zhihu': return `${siteSearchHost}${encodeURIComponent(cleanQ + ' site:zhihu.com')}`;
             case 'bilibili': return `https://search.bilibili.com/all?keyword=${cq}`;
             case 'reddit': return `https://www.google.com/search?q=${encodeURIComponent(cleanQ + ' site:reddit.com')}`;
+            case 'wikipedia': return `https://zh.wikipedia.org/w/index.php?search=${cq}`;
+            case 'v2ex': return `${siteSearchHost}${encodeURIComponent(cleanQ + ' site:v2ex.com')}`;
+            case 'linuxdo': return `https://linux.do/search?q=${cq}`;
+            case 'xiaohongshu': return `https://www.xiaohongshu.com/search_result?keyword=${cq}`;
+            case 'douban': return `https://www.douban.com/search?q=${cq}`;
             default: return location.href;
         }
     }
@@ -3948,6 +4812,37 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         return u.href;
     }
 
+    const scrollMaskBound = new WeakSet();
+
+    function updateSingleScrollMask(el) {
+        if (!el || !el.isConnected) return;
+        const maxScroll = el.scrollWidth - el.clientWidth;
+        if (maxScroll <= 4) {
+            el.removeAttribute('data-scroll-mask');
+            return;
+        }
+        const left = el.scrollLeft > 4;
+        const right = el.scrollLeft < maxScroll - 4;
+        const stateVal = left && right ? 'both' : left ? 'left' : right ? 'right' : '';
+        if (stateVal) el.setAttribute('data-scroll-mask', stateVal);
+        else el.removeAttribute('data-scroll-mask');
+    }
+
+    function syncScrollFadeMasks() {
+        if (!document.documentElement.classList.contains('nova-serp')) return;
+        const candidates = document.querySelectorAll(
+            '#nova-quickbar .nova-qb-engines, #b_header .b_scopebar ul, html.nova-mobile #s_tab, html.nova-mobile .rQTE8b, [data-st-cnt="fb"] .rQTE8b'
+        );
+        candidates.forEach(el => {
+            el.classList.add('nova-scroll-row');
+            if (!scrollMaskBound.has(el)) {
+                scrollMaskBound.add(el);
+                el.addEventListener('scroll', () => updateSingleScrollMask(el), { passive: true });
+            }
+            updateSingleScrollMask(el);
+        });
+    }
+
     function syncQuickBar() {
         const existing = document.getElementById('nova-quickbar');
         const serp = document.documentElement.classList.contains('nova-serp');
@@ -3968,35 +4863,124 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             bar.id = 'nova-quickbar';
             bar.setAttribute('aria-label', '快捷引擎切换与时间筛选');
             bar.innerHTML = `
-                <div class="nova-qb-group" role="group" aria-label="切换搜索引擎">
-                    <span class="nova-qb-label">引擎</span>
-                    <button type="button" data-engine="google" title="切换到 Google 搜索 (Alt+3)">Google</button>
-                    <button type="button" data-engine="bing" title="切换到 Bing 搜索 (Alt+1)">Bing</button>
-                    <button type="button" data-engine="baidu" title="切换到百度搜索 (Alt+2)">百度</button>
-                    <span class="nova-qb-sep" aria-hidden="true"></span>
-                    <button type="button" data-engine="github" title="在 GitHub 搜索此词">GitHub</button>
-                    <button type="button" data-engine="zhihu" title="限定知乎搜索 (site:zhihu.com)">知乎</button>
-                    <button type="button" data-engine="bilibili" title="在哔哩哔哩搜索此词">B站</button>
-                    <button type="button" data-engine="reddit" title="限定 Reddit 搜索 (site:reddit.com)">Reddit</button>
+                <div class="nova-qb-left">
+                    <div class="nova-qb-group nova-qb-engines nova-scroll-row" role="group" aria-label="切换常用搜索引擎">
+                        <span class="nova-qb-icon" aria-hidden="true">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                        </span>
+                        <button type="button" data-engine="google" title="切换到 Google 搜索 (Alt+3)">Google</button>
+                        <button type="button" data-engine="bing" title="切换到 Bing 搜索 (Alt+1)">Bing</button>
+                        <button type="button" data-engine="baidu" title="切换到百度搜索 (Alt+2)">百度</button>
+                        <span class="nova-qb-sep" aria-hidden="true"></span>
+                        <button type="button" data-engine="github" title="在 GitHub 搜索此词">GitHub</button>
+                        <button type="button" data-engine="zhihu" title="限定知乎搜索 (site:zhihu.com)">知乎</button>
+                        <button type="button" data-engine="bilibili" title="在哔哩哔哩搜索此词">B站</button>
+                    </div>
+                    <span class="nova-qb-sep nova-qb-more-sep" aria-hidden="true"></span>
+                    <div class="nova-engine-dropdown">
+                        <button type="button" class="nova-more-engines-trigger" aria-haspopup="menu" aria-expanded="false" title="展开更多搜索引擎（Ctrl/Shift+点击新标签打开）">
+                            <span>更多</span>
+                            <svg class="nova-time-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                        </button>
+                    </div>
+                    <div class="nova-engine-menu" role="menu" aria-label="更多搜索引擎" hidden>
+                        <div class="nova-engine-section">
+                            <div class="nova-engine-cat">通用与 AI</div>
+                            <div class="nova-engine-grid">
+                                <button type="button" role="menuitem" data-engine="duckduckgo">DuckDuckGo</button>
+                                <button type="button" role="menuitem" data-engine="perplexity">Perplexity AI</button>
+                                <button type="button" role="menuitem" data-engine="metaso">秘塔 AI</button>
+                                <button type="button" role="menuitem" data-engine="yandex">Yandex</button>
+                            </div>
+                        </div>
+                        <div class="nova-engine-section">
+                            <div class="nova-engine-cat">开发与文档</div>
+                            <div class="nova-engine-grid">
+                                <button type="button" role="menuitem" data-engine="stackoverflow">Stack Overflow</button>
+                                <button type="button" role="menuitem" data-engine="mdn">MDN 文档</button>
+                                <button type="button" role="menuitem" data-engine="crates">Crates.io</button>
+                                <button type="button" role="menuitem" data-engine="pypi">PyPI</button>
+                                <button type="button" role="menuitem" data-engine="npm">npm</button>
+                            </div>
+                        </div>
+                        <div class="nova-engine-section">
+                            <div class="nova-engine-cat">学术与文献</div>
+                            <div class="nova-engine-grid">
+                                <button type="button" role="menuitem" data-engine="scholar">Google 学术</button>
+                                <button type="button" role="menuitem" data-engine="arxiv">arXiv</button>
+                                <button type="button" role="menuitem" data-engine="semanticscholar">Semantic Scholar</button>
+                                <button type="button" role="menuitem" data-engine="openalex">OpenAlex</button>
+                            </div>
+                        </div>
+                        <div class="nova-engine-section">
+                            <div class="nova-engine-cat">社区与百科</div>
+                            <div class="nova-engine-grid">
+                                <button type="button" role="menuitem" data-engine="reddit">Reddit</button>
+                                <button type="button" role="menuitem" data-engine="wikipedia">维基百科</button>
+                                <button type="button" role="menuitem" data-engine="v2ex">V2EX</button>
+                                <button type="button" role="menuitem" data-engine="linuxdo">Linux.do</button>
+                                <button type="button" role="menuitem" data-engine="xiaohongshu">小红书</button>
+                                <button type="button" role="menuitem" data-engine="douban">豆瓣</button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
-                <div class="nova-qb-group" role="group" aria-label="时间范围筛选">
-                    <span class="nova-qb-label">时间</span>
-                    <button type="button" data-time="all">不限</button>
-                    <button type="button" data-time="d">24小时</button>
-                    <button type="button" data-time="w">一周</button>
-                    <button type="button" data-time="m">一月</button>
-                    <button type="button" data-time="y">一年</button>
+                <div class="nova-qb-right">
+                    <div class="nova-time-dropdown">
+                        <button type="button" class="nova-time-trigger" aria-haspopup="menu" aria-expanded="false" title="按时间范围筛选">
+                            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></svg>
+                            <span class="nova-time-label">时间不限</span>
+                            <svg class="nova-time-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                        </button>
+                        <div class="nova-time-menu" role="menu" hidden>
+                            <button type="button" role="menuitemradio" data-time="all">时间不限</button>
+                            <button type="button" role="menuitemradio" data-time="d">24小时</button>
+                            <button type="button" role="menuitemradio" data-time="w">一周内</button>
+                            <button type="button" role="menuitemradio" data-time="m">一月内</button>
+                            <button type="button" role="menuitemradio" data-time="y">一年内</button>
+                        </div>
+                    </div>
+                    <button type="button" id="nova-qb-settings" class="nova-qb-icon-btn" aria-label="打开搜索页外观设置" title="搜索页外观与增强 (Alt+Shift+N)">
+                        <svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+                    </button>
                 </div>`;
             bar.addEventListener('click', ev => {
                 const btn = ev.target.closest('button');
                 if (!btn) return;
+                if (btn.classList.contains('nova-more-engines-trigger')) {
+                    ev.stopPropagation();
+                    const menu = bar.querySelector('.nova-engine-menu');
+                    const willOpen = menu.hidden;
+                    closeAllPopovers(willOpen ? menu : null);
+                    menu.hidden = !willOpen;
+                    btn.setAttribute('aria-expanded', String(willOpen));
+                    return;
+                }
+                if (btn.classList.contains('nova-time-trigger')) {
+                    ev.stopPropagation();
+                    const menu = bar.querySelector('.nova-time-menu');
+                    const willOpen = menu.hidden;
+                    closeAllPopovers(willOpen ? menu : null);
+                    menu.hidden = !willOpen;
+                    btn.setAttribute('aria-expanded', String(willOpen));
+                    return;
+                }
+                if (btn.id === 'nova-qb-settings') {
+                    ev.stopPropagation();
+                    closeAllPopovers();
+                    const panel = document.getElementById('nova-panel');
+                    if (panel && typeof setPanelOpen === 'function') setPanelOpen(panel.hidden);
+                    return;
+                }
                 if (btn.dataset.engine) {
                     const target = btn.dataset.engine;
+                    closeAllPopovers();
                     if (target === SITE_KEY) return;
                     const url = buildEngineSwitchUrl(target, getLiveSearchQuery());
                     if (ev.ctrlKey || ev.metaKey || ev.shiftKey) window.open(url, '_blank', 'noopener');
                     else location.href = url;
                 } else if (btn.dataset.time) {
+                    closeAllPopovers();
                     location.href = buildTimeFilterUrl(btn.dataset.time);
                 }
             });
@@ -4014,7 +4998,73 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         bar.querySelectorAll('button[data-time]').forEach(b => {
             const current = b.dataset.time === activeTime;
             b.classList.toggle('is-active', current);
-            b.setAttribute('aria-pressed', String(current));
+            b.setAttribute('aria-checked', String(current));
+        });
+        const trigger = bar.querySelector('.nova-time-trigger');
+        const label = bar.querySelector('.nova-time-label');
+        if (label) label.textContent = TIME_LABELS[activeTime] || TIME_LABELS.all;
+        if (trigger) trigger.classList.toggle('is-filtered', activeTime !== 'all');
+        syncScrollFadeMasks();
+    }
+
+    let scrollChromeBound = false;
+    let lastScrollY = 0;
+    let scrollTrend = 0;
+    let lastUserScrollAt = 0;
+    let scrollChromeRaf = null;
+
+    function syncScrollChrome() {
+        scrollChromeRaf = null;
+        const root = document.documentElement;
+        if (!root.classList.contains('nova-serp')) {
+            root.classList.remove('nova-scrolled', 'nova-fab-hidden');
+            scrollTrend = 0;
+            return;
+        }
+        const y = Math.max(0, window.scrollY || root.scrollTop || 0);
+        // Sticky header hysteresis: activate > 68px, release < 24px.
+        if (!root.classList.contains('nova-scrolled') && y > 68) {
+            if (SITE_KEY === 'bing' && !root.classList.contains('nova-mobile')) {
+                const bh = document.getElementById('b_header');
+                if (bh) root.style.setProperty('--nova-bing-head-placeholder', Math.ceil(bh.getBoundingClientRect().height) + 'px');
+            }
+            root.classList.add('nova-scrolled');
+        } else if (root.classList.contains('nova-scrolled') && y < 24) {
+            root.classList.remove('nova-scrolled');
+        }
+
+        // Accumulate directional scroll distance so smooth 60/120Hz wheel/trackpad scrolling triggers cleanly.
+        const userDriven = Date.now() - lastUserScrollAt < 1400;
+        const delta = y - lastScrollY;
+        if (delta > 0) scrollTrend = Math.max(0, scrollTrend) + delta;
+        else if (delta < 0) scrollTrend = Math.min(0, scrollTrend) + delta;
+
+        if (y <= 40 || scrollTrend < -16) {
+            root.classList.remove('nova-fab-hidden');
+        } else if (userDriven && scrollTrend > 32 && y > 80) {
+            root.classList.add('nova-fab-hidden');
+        }
+        lastScrollY = y;
+    }
+
+    function bindScrollChrome() {
+        if (scrollChromeBound) return;
+        scrollChromeBound = true;
+        lastScrollY = Math.max(0, window.scrollY || 0);
+        const markInput = () => { lastUserScrollAt = Date.now(); };
+        window.addEventListener('wheel', markInput, { passive: true });
+        window.addEventListener('touchmove', markInput, { passive: true });
+        window.addEventListener('keydown', ev => {
+            if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', ' ', 'j', 'k'].includes(ev.key)) markInput();
+        }, { passive: true });
+        window.addEventListener('scroll', () => {
+            if (scrollChromeRaf === null) scrollChromeRaf = requestAnimationFrame(syncScrollChrome);
+        }, { passive: true });
+        document.addEventListener('pointerdown', ev => {
+            if (!ev.target.closest?.('.nova-card-actions, .nova-time-dropdown, .nova-engine-dropdown, .nova-engine-menu')) closeAllPopovers();
+        });
+        document.addEventListener('keydown', ev => {
+            if (ev.key === 'Escape') closeAllPopovers();
         });
     }
 
@@ -4123,71 +5173,321 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         display: none !important;
     }
 
-    /* Quick Engine Switcher & Time Range Filter bar (#nova-quickbar). */
+    /* Hide cluttering inline "Translate this page" pills in URL rows (moved into unified ⋯ card menu #7). */
+    html.nova-site-bing.nova-serp body #b_results .b_algo .b_tranthis,
+    html.nova-site-google.nova-serp body #rso .nova-g-card .yuRUbf a[href*="translate.google."] {
+        display: none !important;
+    }
+
+    /* Horizontal scroll edge fade masks (#11). */
+    .nova-scroll-row[data-scroll-mask="right"] {
+        -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+        mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+    }
+    .nova-scroll-row[data-scroll-mask="left"] {
+        -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px);
+        mask-image: linear-gradient(to right, transparent 0, #000 28px);
+    }
+    .nova-scroll-row[data-scroll-mask="both"] {
+        -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+        mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+    }
+
+    /* Single-Row Quick Engine Switcher & Time Dropdown Capsule (#nova-quickbar #6). */
     #nova-quickbar {
         grid-column: 1 / -1 !important; flex: 0 0 100% !important;
-        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-        gap: 8px 14px; width: 100%; max-width: 100%; margin: 0 0 16px; padding: 0;
-        box-sizing: border-box; font: 500 12.5px/1.4 var(--nova-font);
+        display: flex; align-items: center; justify-content: flex-start; flex-wrap: nowrap;
+        gap: 8px; width: 100%; max-width: 100%; min-width: 0; margin: 0 0 14px; padding: 0;
+        box-sizing: border-box; font: 500 12.5px/1.4 var(--nova-font); position: relative; z-index: 25;
     }
-    #nova-quickbar .nova-qb-group {
-        display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap;
-        max-width: 100%; overflow-x: auto; scrollbar-width: none; padding: 3px 5px;
+    #nova-quickbar .nova-qb-left {
+        position: relative; display: inline-flex; align-items: center; flex: 0 1 auto;
+        min-width: 0; max-width: 100%; padding: 3px 5px;
         background: var(--nova-card); border: 1px solid var(--nova-card-line);
         border-radius: var(--nova-radius-pill); box-shadow: var(--nova-shadow-card);
     }
+    #nova-quickbar .nova-qb-group {
+        display: inline-flex; align-items: center; gap: 3px; flex-wrap: nowrap;
+        min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; padding: 0;
+        background: transparent; border: none; border-radius: var(--nova-radius-pill); box-shadow: none;
+    }
+    #nova-quickbar .nova-qb-engines {
+        flex: 1 1 auto;
+    }
     #nova-quickbar .nova-qb-group::-webkit-scrollbar { display: none; }
-    #nova-quickbar .nova-qb-label {
-        color: var(--nova-muted); font-size: 11.5px; padding: 0 6px 0 8px; user-select: none; flex-shrink: 0;
+    #nova-quickbar .nova-qb-icon {
+        display: inline-flex; align-items: center; justify-content: center;
+        color: var(--nova-muted); padding: 0 4px 0 7px; flex-shrink: 0;
     }
     #nova-quickbar .nova-qb-sep {
         width: 1px; height: 14px; background: var(--nova-card-line); margin: 0 2px; flex-shrink: 0;
     }
-    #nova-quickbar button {
+    #nova-quickbar .nova-qb-more-sep {
+        margin: 0 3px;
+    }
+    #nova-quickbar .nova-qb-engines button,
+    #nova-quickbar .nova-more-engines-trigger {
         appearance: none; border: 1px solid transparent; background: transparent;
         color: var(--nova-muted); font: 500 12.5px/1 var(--nova-font);
         height: 28px; padding: 0 11px; border-radius: var(--nova-radius-pill);
         cursor: pointer; white-space: nowrap; flex-shrink: 0;
         transition: background-color 140ms, color 140ms, border-color 140ms;
     }
-    #nova-quickbar button:hover {
+    #nova-quickbar .nova-more-engines-trigger {
+        display: inline-flex; align-items: center; gap: 4px; padding: 0 10px;
+    }
+    #nova-quickbar .nova-qb-engines button:hover,
+    #nova-quickbar .nova-more-engines-trigger:hover {
         background: var(--nova-hover); color: var(--nova-text);
     }
-    #nova-quickbar button.is-active {
+    #nova-quickbar .nova-qb-engines button.is-active,
+    #nova-quickbar .nova-more-engines-trigger[aria-expanded="true"] {
         background: var(--nova-accent-soft); color: var(--nova-on-accent-soft);
         border-color: rgba(var(--nova-accent-rgb), 0.38); font-weight: 600;
     }
+    .nova-engine-dropdown {
+        display: inline-flex; align-items: center; flex: 0 0 auto;
+    }
+    .nova-engine-menu {
+        position: absolute; top: calc(100% + 6px); left: 0; z-index: 65;
+        width: min(420px, calc(100vw - 28px)); max-height: min(460px, calc(100dvh - 140px));
+        overflow-y: auto; padding: 12px; display: grid; gap: 10px;
+        background: var(--nova-card); color: var(--nova-text);
+        border: 1px solid var(--nova-card-line); border-radius: 16px;
+        box-shadow: var(--nova-shadow-menu); box-sizing: border-box;
+        animation: novaMenuIn 120ms var(--nova-easing);
+    }
+    .nova-engine-menu[hidden] {
+        display: none !important;
+    }
+    .nova-engine-section {
+        display: grid; gap: 5px;
+    }
+    .nova-engine-section + .nova-engine-section {
+        padding-top: 8px; border-top: 1px solid var(--nova-card-line);
+    }
+    .nova-engine-cat {
+        font: 600 11.5px/1.2 var(--nova-font); color: var(--nova-muted);
+        padding: 0 4px; letter-spacing: 0.02em; user-select: none;
+    }
+    .nova-engine-grid {
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 4px;
+    }
+    .nova-engine-menu button {
+        appearance: none; width: 100%; text-align: left; border: 1px solid transparent;
+        background: transparent; color: var(--nova-text);
+        font: 500 12.5px/1.3 var(--nova-font); padding: 7px 10px;
+        border-radius: 9px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        transition: background-color 120ms, color 120ms;
+    }
+    .nova-engine-menu button:hover {
+        background: var(--nova-hover); color: var(--nova-accent);
+    }
+    #nova-quickbar .nova-qb-right {
+        display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+    }
+    html.nova-mobile #nova-quickbar {
+        justify-content: space-between;
+    }
+    html.nova-mobile #nova-quickbar .nova-qb-left {
+        flex: 1 1 auto;
+    }
+    .nova-time-dropdown {
+        position: relative; display: inline-flex; align-items: center;
+    }
+    .nova-time-trigger, #nova-quickbar .nova-qb-icon-btn {
+        appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+        height: 34px; padding: 0 12px; border-radius: var(--nova-radius-pill);
+        background: var(--nova-card); color: var(--nova-muted);
+        border: 1px solid var(--nova-card-line); box-shadow: var(--nova-shadow-card);
+        font: 500 12.5px/1 var(--nova-font); cursor: pointer; white-space: nowrap;
+        transition: background-color 140ms, color 140ms, border-color 140ms;
+    }
+    #nova-quickbar .nova-qb-icon-btn {
+        width: 34px; padding: 0;
+    }
+    .nova-time-trigger:hover, #nova-quickbar .nova-qb-icon-btn:hover {
+        background: var(--nova-hover); color: var(--nova-text);
+    }
+    .nova-time-trigger.is-filtered, .nova-time-trigger[aria-expanded="true"] {
+        background: var(--nova-accent-soft); color: var(--nova-on-accent-soft);
+        border-color: rgba(var(--nova-accent-rgb), 0.38); font-weight: 600;
+    }
+    .nova-time-menu, .nova-card-menu {
+        position: absolute; top: calc(100% + 6px); right: 0; z-index: 60;
+        min-width: 132px; padding: 5px; display: grid; gap: 2px;
+        background: var(--nova-card); color: var(--nova-text);
+        border: 1px solid var(--nova-card-line); border-radius: 14px;
+        box-shadow: var(--nova-shadow-menu); animation: novaMenuIn 120ms var(--nova-easing);
+    }
+    .nova-time-menu[hidden], .nova-card-menu[hidden] {
+        display: none !important;
+    }
+    .nova-time-menu button, .nova-card-menu button {
+        appearance: none; width: 100%; text-align: left; border: 1px solid transparent;
+        background: transparent; color: var(--nova-text);
+        font: 500 12.5px/1.3 var(--nova-font); padding: 7px 11px;
+        border-radius: 9px; cursor: pointer; white-space: nowrap;
+        transition: background-color 120ms, color 120ms;
+    }
+    .nova-time-menu button:hover, .nova-card-menu button:hover {
+        background: var(--nova-hover);
+    }
+    .nova-time-menu button.is-active {
+        background: var(--nova-accent-soft); color: var(--nova-on-accent-soft);
+        border-color: rgba(var(--nova-accent-rgb), 0.34); font-weight: 600;
+    }
     @media (pointer: coarse) {
-        #nova-quickbar button { min-height: 36px; padding: 0 12px; font-size: 13px; }
+        #nova-quickbar .nova-qb-engines button,
+        #nova-quickbar .nova-more-engines-trigger { min-height: 32px; padding: 0 10px; font-size: 13px; }
+        .nova-time-trigger, #nova-quickbar .nova-qb-icon-btn { min-height: 38px; }
+        #nova-quickbar .nova-qb-icon-btn { width: 38px; }
+        .nova-time-menu button, .nova-card-menu button, .nova-engine-menu button { min-height: 38px; font-size: 13.5px; }
     }
 
-    /* Subtle hover-only domain block button on top-right of result cards. */
+    /* Unified top-right "⋯" action menu on result cards (#7). */
     html.nova-serp :is(#b_results > li.b_algo, #content_left .nova-bd-card, .nova-g-card) {
         position: relative !important;
     }
-    .nova-card-block-btn {
-        position: absolute; top: 10px; right: 10px; z-index: 5;
-        width: 24px; height: 24px; padding: 0; border: 1px solid transparent;
+    html.nova-serp :is(#b_results > li.b_algo.nova-menu-open, #content_left .nova-bd-card.nova-menu-open, .nova-g-card.nova-menu-open) {
+        z-index: 35 !important;
+        overflow: visible !important;
+    }
+    .nova-card-actions {
+        position: absolute; top: 10px; right: 10px; z-index: 12;
+    }
+    .nova-card-menu-btn {
+        width: 28px; height: 28px; padding: 0; border: 1px solid transparent;
         border-radius: var(--nova-radius-pill); background: transparent;
-        color: var(--nova-muted); font: 500 15px/1 var(--nova-font);
-        display: grid; place-items: center; cursor: pointer;
+        color: var(--nova-muted); display: grid; place-items: center; cursor: pointer;
         opacity: 0; pointer-events: none;
-        transition: opacity 140ms, background-color 140ms, color 140ms;
+        transition: opacity 140ms, background-color 140ms, color 140ms, border-color 140ms;
     }
-    html.nova-serp :is(#b_results > li.b_algo:hover, #content_left .nova-bd-card:hover, .nova-g-card:hover, .nova-kb-focus) > .nova-card-block-btn {
-        opacity: 0.55; pointer-events: auto;
+    html.nova-serp :is(#b_results > li.b_algo:hover, #content_left .nova-bd-card:hover, .nova-g-card:hover, .nova-kb-focus, .nova-menu-open) > .nova-card-actions > .nova-card-menu-btn,
+    .nova-card-actions:focus-within > .nova-card-menu-btn {
+        opacity: 0.78; pointer-events: auto;
     }
-    .nova-card-block-btn:hover, .nova-card-block-btn:focus-visible {
+    @media (pointer: coarse) {
+        .nova-card-menu-btn { opacity: 0.55; pointer-events: auto; width: 32px; height: 32px; }
+    }
+    .nova-card-menu-btn:hover, .nova-card-menu-btn:focus-visible, .nova-card-menu-btn[aria-expanded="true"] {
         opacity: 1 !important; pointer-events: auto;
         background: var(--nova-hover); color: var(--nova-text); border-color: var(--nova-card-line);
     }
+    .nova-card-menu {
+        min-width: 152px;
+    }
+    .nova-card-menu .nova-card-block-btn {
+        color: var(--nova-muted);
+        border-top: 1px solid var(--nova-card-line);
+        border-top-left-radius: 4px; border-top-right-radius: 4px;
+        margin-top: 2px; padding-top: 8px;
+    }
+    .nova-card-menu .nova-card-block-btn:hover {
+        color: var(--nova-text);
+    }
 
-    /* Keyboard j/k active focus shares the exact Nova warm gradient border glow! */
+    /* Distinct Keyboard j/k Active Focus (#15): solid 4px left accent bar + crisp accent frame! */
     html.nova-serp body :is(#b_results > li.nova-kb-focus, #content_left .nova-bd-card.nova-kb-focus, .nova-g-card.nova-kb-focus) {
-        background: linear-gradient(var(--nova-card), var(--nova-card)) padding-box,
-                    var(--nova-glow-border) border-box !important;
-        border-color: transparent !important;
-        box-shadow: var(--nova-shadow-hover) !important;
+        background: var(--nova-card) !important;
+        border: 1px solid var(--nova-accent) !important;
+        box-shadow: inset 4px 0 0 0 var(--nova-accent), 0 0 0 1px rgba(var(--nova-accent-rgb), 0.32), 0 6px 18px rgba(0, 0, 0, 0.14) !important;
+    }
+
+    /* Continuous Loading Skeleton Cards & Empty / Circuit-Breaker Cards (#17). */
+    @keyframes novaShimmer {
+        0% { opacity: 0.45; }
+        50% { opacity: 0.88; }
+        100% { opacity: 0.45; }
+    }
+    .nova-skeleton-row {
+        grid-column: 1 / -1 !important; width: 100% !important;
+        display: grid !important; grid-template-columns: repeat(var(--nova-column-count, 2), minmax(0, 1fr)) !important;
+        gap: 20px !important; margin: 6px 0 !important; padding: 0 !important; list-style: none !important;
+        background: transparent !important; border: none !important; box-shadow: none !important;
+    }
+    html.nova-single .nova-skeleton-row .nova-skeleton-card:nth-child(2) {
+        display: none !important;
+    }
+    .nova-skeleton-card {
+        padding: 22px 26px; border-radius: var(--nova-radius-card);
+        background: var(--nova-card); border: 1px solid var(--nova-card-line);
+        box-shadow: var(--nova-shadow-card); display: grid; gap: 10px;
+    }
+    .nova-sk-line {
+        height: 12px; border-radius: 6px; background: var(--nova-hover);
+        animation: novaShimmer 1.35s ease-in-out infinite;
+    }
+    .nova-sk-meta { width: 34%; height: 10px; }
+    .nova-sk-title { width: 74%; height: 18px; margin: 2px 0 4px; }
+    .nova-sk-body { width: 96%; }
+    .nova-sk-body.is-short { width: 62%; }
+    @media (prefers-reduced-motion: reduce) {
+        .nova-sk-line { animation: none !important; }
+    }
+
+    #nova-pager-bar .nova-pager-card {
+        display: inline-flex; flex-direction: column; align-items: center; gap: 10px;
+    }
+    #nova-pager-bar.is-blocked-card .nova-pager-card {
+        max-width: 440px; width: 100%; padding: 18px 22px;
+        background: var(--nova-card); border: 1px solid var(--nova-card-line);
+        border-radius: var(--nova-radius-card); box-shadow: var(--nova-shadow-card);
+        text-align: center;
+    }
+    .nova-pager-card-head {
+        display: inline-flex; align-items: center; gap: 8px;
+        color: var(--nova-text); font: 600 13.5px/1.4 var(--nova-font);
+    }
+    .nova-pager-card-head[hidden] { display: none !important; }
+    .nova-pager-card-head svg { color: var(--nova-accent); flex-shrink: 0; }
+    #nova-pager-bar.is-blocked-card #nova-pager-btn {
+        background: var(--nova-accent-soft); color: var(--nova-on-accent-soft);
+        border-color: rgba(var(--nova-accent-rgb), 0.38); font-weight: 600;
+    }
+
+    .nova-empty-card,
+    html.nova-site-bing.nova-serp body #b_results > li.b_no,
+    html.nova-site-baidu.nova-serp body #content_left .content_none {
+        grid-column: 1 / -1 !important;
+        max-width: 480px !important; width: 100% !important;
+        margin: 28px auto !important; padding: 26px 28px !important;
+        background: var(--nova-card) !important; color: var(--nova-text) !important;
+        border: 1px solid var(--nova-card-line) !important;
+        border-radius: var(--nova-radius-card) !important;
+        box-shadow: var(--nova-shadow-card) !important;
+        text-align: center !important; list-style: none !important; box-sizing: border-box !important;
+    }
+    .nova-empty-title {
+        font: 600 16px/1.45 var(--nova-font); color: var(--nova-text); margin-bottom: 6px;
+    }
+    .nova-empty-desc {
+        font: 400 13.5px/1.6 var(--nova-font); color: var(--nova-muted); margin: 0 0 14px;
+    }
+    .nova-empty-desc:last-child { margin-bottom: 0; }
+    .nova-empty-action {
+        appearance: none; height: 34px; padding: 0 16px; border-radius: var(--nova-radius-pill);
+        background: var(--nova-accent-soft); color: var(--nova-on-accent-soft);
+        border: 1px solid rgba(var(--nova-accent-rgb), 0.38); font: 600 13px/1 var(--nova-font); cursor: pointer;
+    }
+
+    /* High-specificity unified compact pagination capsule overrides (after layoutCSS). */
+    html.nova-site-bing.nova-serp body #b_content #b_results > li.b_pag {
+        justify-self: center !important;
+        width: fit-content !important;
+        max-width: 100% !important;
+    }
+    html.nova-site-bing.nova-serp body #b_content #b_results > li.b_pag:not(:has(nav)),
+    html.nova-site-baidu.nova-serp body :is(#container, #wrapper, #content_left) #page:not(:has(.page-inner)),
+    html.nova-site-baidu.nova-serp body #page:not(:has(.page-inner)) {
+        justify-self: center !important;
+        display: flex !important; align-items: center !important; justify-content: center !important; gap: 4px !important;
+        width: fit-content !important; max-width: 100% !important; min-width: 0 !important;
+        padding: 4px 6px !important; margin: 22px auto 12px !important;
+        background: var(--nova-card) !important; background-color: var(--nova-card) !important;
+        border: 1px solid var(--nova-card-line) !important;
+        border-radius: var(--nova-radius-pill) !important;
+        box-shadow: var(--nova-shadow-card) !important;
     }
 
     #nova-panel textarea {
@@ -4255,7 +5555,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         if (blockNote) {
             blockNote.textContent = state.blockedDomains.length
                 ? `已配置 ${state.blockedDomains.length} 个屏蔽域名 · 本页隐藏 ${lastBlockedCount} 条`
-                : '悬停卡片右上角点 × 或在上方每行填一个域名（如 csdn.net）。';
+                : '点卡片右上角 ⋯ 菜单或在上方每行填一个域名（如 csdn.net）。';
         }
         syncLayoutState();
     }
@@ -4276,7 +5576,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         panel.setAttribute('aria-modal', 'true');
         panel.setAttribute('aria-labelledby', 'nova-title');
         panel.innerHTML = `
-            <header><div><h2 id="nova-title">搜索页外观与增强</h2><small>Nova · ${adapter.label} · 1.4.0</small></div><button type="button" id="nova-close" aria-label="关闭设置">×</button></header>
+            <header><div><h2 id="nova-title">搜索页外观与增强</h2><small>Nova · ${adapter.label} · 1.5.0</small></div><button type="button" id="nova-close" aria-label="关闭设置">×</button></header>
             <label class="nova-field" for="nova-mode">外观<select id="nova-mode"><option value="auto">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
             <label class="nova-field" for="nova-accent">强调色<select id="nova-accent"><option value="violet">Nova 紫</option><option value="blue">Firefox 蓝</option></select></label>
             <label class="nova-field" for="nova-layout">结果布局<select id="nova-layout"><option value="auto">跟随 AC／默认双列</option><option value="single">单列</option><option value="double">双列</option></select></label>
@@ -4316,7 +5616,8 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             savePreferences(); syncPagerPreference(); syncQuickBar(); applyResultFilters(); renderTheme();
         });
         document.addEventListener('pointerdown', event => {
-            if (!panel.hidden && !panel.contains(event.target) && !fab.contains(event.target)) setPanelOpen(false);
+            const qbBtn = document.getElementById('nova-qb-settings');
+            if (!panel.hidden && !panel.contains(event.target) && !fab.contains(event.target) && !qbBtn?.contains(event.target)) setPanelOpen(false);
         });
         document.addEventListener('keydown', event => {
             if (event.key === 'Tab' && !panel.hidden) {
@@ -4388,7 +5689,9 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             cleanResultLinks();
             applyResultFilters();
             syncQuickBar();
+            syncScrollFadeMasks();
             if (!isNativeMobilePage()) repairBaiduHeader();
+            scheduleMasonrySync();
             if (resultsRoot) resultObserver?.observe(resultsRoot, { childList: true, subtree: true });
         } else {
             syncKnowledgePanel();
@@ -4401,6 +5704,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
 
     function start() {
         startMobileViewport();
+        bindScrollChrome();
         refreshPage();
         document.addEventListener('keydown', handleSerpHotkeys);
         document.querySelectorAll('style.AC-CSSAutoInsertBase').forEach(watchAcStyleNode);
