@@ -75,8 +75,6 @@
 
 “跟随 AC／默认双列”读取 AC 当前已加载的布局；没有可识别的 AC 列数时使用双列。明确选择单双列时由 Nova 控制有效列数。AC 的设置更新可能先异步加载样式，Nova 在对应样式到达后同步。
 
-没有代为安装、切换日用脚本、修改 Firefox 配置或重启日用浏览器。
-
 ## 手机端（1.2.1）
 
 本轮复现发现：桌面 `#b_header` 网格和表单 flex 规则被应用到原生手机的 `#tallhead`／`#mob_phead` 包装。390px 视口中表单曾达约575px，`#tallhead` 宽度为0、菜单横坐标为−42；页面横溢仍可为0，之前的通过判定不足。截图本身不能确定手机上安装的具体版本。
@@ -117,11 +115,11 @@
 - 无远程运行脚本、字体或 Material 动态配色依赖；移除图片取色、撞色、水波纹、磁吸和弹簧。
 - Bing／百度可选连续加载，保留原生分页；关闭后停止额外请求。若 AC 也负责自动翻页，可关闭 Nova 连续加载，由一个脚本负责翻页。
 - Google 保留原生分页，连续加载开关禁用。保留原有 AI 兼容代码；不声称覆盖线上全部 AI 结构。
-- 设置使用各站 `localStorage`；存储被拒仍可启动，但不能持久保存。处理减少动画、强制颜色和键盘焦点，未完成全面无障碍审计。
+- 脚本管理器提供 GM 存储时，主题等偏好跨站共享，布局按站保存；没有 GM 存储时回退到各站的 `localStorage`。处理减少动画、强制颜色和键盘焦点，未完成全面无障碍审计。
 
-## 验证范围（2026-12-06）
+## 历史验证记录（2026-12-06）
 
-以下固定测试和行为报告均绑定最终成品 SHA256，精确清单在 `work/release-verification.json`。
+以下是当时的开发记录；各次报告对应当时的脚本版本，不代表当前版本已重跑。文中的 `work/` 报告和截图属于本地测试产物，不随公开仓库提供。
 
 - `node --check` 通过。
 - Chromium：三引擎 × 1440／900／390px × 深浅色，18 组；断言实际网格、列数、卡片位置、包含关系、圆角与横溢。另有系统切换、手动覆盖、持久化、减少动画、强制颜色及禁用存储检查。
@@ -130,27 +128,13 @@
 - 四组专项回归：Bing 答案跨栏；Google AI 跨栏；Google 嵌套包装、周期内联覆盖、明确单双列、窄屏与排除页面空闲；百度现代 textarea、`#double`、控件几何和文字对比度。
 - 四组原有行为检查：Bing／百度预取追加、导入节点清理、关闭连续加载、SPA 结果根替换、HTTP 失败保留分页、Google AI 固定结构和图片搜索排除。不是完整远程 HTML 安全审计。
 - 手机专项：18 组三引擎×320／390／430px×深浅色，另 3 组横屏／可见视口缩小，9 组 Bing 近似样式结构、百度手机根及 Google 备用根结构，共 30 条记录；额外 5 组覆盖 Bing 固定头部命中测试、百度输入框增缩／头部替换／200px 短视口、百度／Google 长标签可达性。断言真实矩形、命中元素和滚动结果；不是仅判断 CSS 字符串。
-- 当前成品的真实 Bing：在匿名隔离 Firefox 直接注入，桌面双列、手机 UA 的 540px 内视口单列均检查结果数量、横溢和深浅截图。记录为 `work/firefox-live-bing-final-results.json`、`firefox-mobile-live-results.json`；后者仍是桌面 Firefox，非真机。
+- 当时成品的真实 Bing：在匿名隔离 Firefox 直接注入，桌面双列、手机 UA 的 540px 内视口单列均检查结果数量、横溢和深浅截图。记录为 `work/firefox-live-bing-final-results.json`、`firefox-mobile-live-results.json`；后者仍是桌面 Firefox，非真机。
 - 真实百度／Google：匿名移动访问遇到安全验证，未绕过，未获得可验收的手机结果 DOM。`work/firefox-live-results.json` 保留上次 1.1.0 的访问记录，不冒充本版已通过。**固定页面通过不等于这两个站点线上全面视觉验收。**
 - 本轮新增的18组原生Bing结构及2组真实页报告为 `work/iphone-bing-results.json`、`work/iphone-live-results.json`，均绑定最终1.2.1 SHA；原30手机记录与5边界组也已重跑。`iphone-probe*.json`仅为过程诊断，不能代替最终门禁。
 - 没有实测脚本管理器安装／注入链路。本轮主动检查五个维护脚本，LSP均为inconclusive（0个确认clean）；以语法门禁和实际浏览器回归为已完成证据。
 
-本次没有读取日用 Cookie、历史、登录信息或剪贴板，也没有上传或公开发布。
+## 仓库文件与来源
 
-## 文件
+[Search-Nova.user.js](Search-Nova.user.js) 是仓库提供的完整可安装脚本，无需另跑构建或安装 Python、Node 依赖。本地构建材料和截图未纳入版本控制，见 [.gitignore](.gitignore)。
 
-- `Search-Nova.user.js`：唯一需要导入的成品，不需要 Python、Node 或测试依赖。
-- `preview-*.png`：基本固定页面预览。
-- `compat-*.png`、`firefox-compat-*.png`：AC 样式／专项固定页面预览，非实际搜索结果。
-- `firefox-live-*.png`：真实站点访问截图；百度／Google 可能为验证页，不能作通过证据。
-- `work/fixture-results.json`、`firefox-fixture-results.json`、`behavior-results.json`、`compat-results.json`、`regression-results.json`：固定检查和针对性回归。
-- `mobile-*.png`：手机固定结构、短视口与模拟键盘面板预览；`firefox-mobile-live-bing-*.png`：手机 UA 的真实 Bing 页面，非手机硬件截图。
-- `work/mobile-results.json`、`mobile-edge-results.json`：手机／触控结构和边界行为检查。
-- `work/firefox-live-bing-final-results.json`、`firefox-mobile-live-results.json`、`release-verification.json`：当前真实 Bing 访问记录和散列清单。
-- `iphone-*-live-expanded.png`、`iphone-*-live-scrolled.png`：匿名真实Bing的iPhone模拟截图，非手机硬件截图。
-- `work/iphone-bing.cjs`、`iphone-live.cjs`：原生Bing控件几何／对比度与真实页状态回归。
-- `work/build-nova.py`、`foundation.js`、`theme.js`、`chrome.js`、`layout.js`、`baidu-fixes.js`、`google-results.js`、`mobile.js`、`bing-mobile.js`、`runtime.js`：维护与构建源码。构建仍以原始朋友脚本为站点适配来源。
-- `work/ac-*.less`、`ac-compiled-*.css`、`ac-baidu-upstream.user.js`、`test-only-less.min.js`：本地测试参考，不会被成品加载。
-- `work/previous-1.0.0.user.js`：上次交付版本留存。
-
-原脚本未提供明确再分发许可证，保留来源归属；没有公开再分发。
+脚本改编自朋友提供的 Search Material 3 Expressive 9.2，保留原作归属。原脚本未提供明确的再分发许可证，本仓库也未附单独的许可证文件。
