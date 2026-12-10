@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Search Nova — Bing / 百度 / Google
 // @namespace    local.search-nova
-// @version      1.5.0
+// @version      1.5.1
 // @description  克制纯净 Nova 外观与紫红暖渐变悬停光晕；双列短列优先瀑布流与三行摘要展开、单行快筛栏、统一胶囊分页、卡片操作菜单与骨架/熔断状态；无远程运行依赖。
 // @author       基于朋友提供的 Search Material 3 Expressive 9.2 改编
 // @homepageURL  https://github.com/ZHT0711/Search-Nova
@@ -680,6 +680,9 @@ const polishedAiRoots = new WeakMap();
                 const child = pending.pop();
                 if (child.tagName !== 'DIV') {
                     if (child.tagName === 'SPAN' && !child.textContent.trim()) child.classList.add('nova-g-empty');
+                    continue;
+                }
+                if (child.id?.startsWith('nova-') || child.classList.contains('nova-page-divider') || child.classList.contains('nova-empty-card') || child.classList.contains('nova-skeleton-row')) {
                     continue;
                 }
                 const resultBoundary = child.matches('.MjjYud, .ULSxyf, .A6K0A, .vt6azd, .nova-g-card');
@@ -3566,7 +3569,49 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         }
     }
 
+    function suppressGoogleLeftRail() {
+        if (SITE_KEY !== 'google') return;
+        const active = document.documentElement.classList.contains('nova-serp') && !isPhoneViewport();
+        if (!active) {
+            document.querySelectorAll('.nova-g-left-rail-hidden').forEach(el => el.classList.remove('nova-g-left-rail-hidden'));
+            document.querySelectorAll('.nova-g-left-rail-offset-reset').forEach(el => el.classList.remove('nova-g-left-rail-offset-reset'));
+            return;
+        }
+        const skipSelector = '#main, #cnt, #rcnt, #center_col, #rso, #rhs, #searchform, #hdtb, #appbar, #botstuff, #gb, script, style, link, meta';
+        const candidates = document.querySelectorAll('body > *, body > div > *, [data-below-delight], [data-aim-sidebar], .O1wTmf, aside, nav');
+        for (const el of candidates) {
+            if (el.classList.contains('nova-g-left-rail-hidden')) continue;
+            if (el.id?.startsWith('nova-') || el.closest('#nova-panel, #nova-fab, #nova-quickbar')) continue;
+            if (el.matches(skipSelector) || el.closest('#rcnt, #center_col, #rso, #rhs, #searchform, #hdtb, #appbar, #botstuff, #gb')) continue;
+            if (el.querySelector('#main, #cnt, #rcnt, #searchform')) continue;
+            const knownRail = el.matches('.O1wTmf, [data-below-delight], [data-aim-sidebar]') || Boolean(el.querySelector('[jsaction*="aimOpenThreadsView"]'));
+            let geometricRail = false;
+            if (!knownRail) {
+                const cs = getComputedStyle(el);
+                if (cs.display !== 'none' && (cs.position === 'fixed' || cs.position === 'sticky')) {
+                    const rect = el.getBoundingClientRect();
+                    geometricRail = rect.left <= 4 && rect.top <= 4 && rect.width >= 32 && rect.width <= 96 && rect.height >= Math.max(360, window.innerHeight * 0.65);
+                }
+            }
+            if (knownRail || geometricRail) el.classList.add('nova-g-left-rail-hidden');
+        }
+        const offsetTargets = [document.body, ...document.querySelectorAll('body > div, .plsC5e, #main, #cnt')].filter(Boolean);
+        for (const el of offsetTargets) {
+            if (el.classList.contains('nova-g-left-rail-hidden') || el.classList.contains('nova-g-left-rail-offset-reset')) continue;
+            const isTarget = el === document.body || el.classList.contains('plsC5e') || Boolean(el.querySelector('#main, #cnt, #rcnt, #searchform'));
+            if (!isTarget) continue;
+            const cs = getComputedStyle(el);
+            const ml = parseFloat(cs.marginLeft) || 0;
+            const mr = parseFloat(cs.marginRight) || 0;
+            const pl = parseFloat(cs.paddingLeft) || 0;
+            if ((ml >= 32 && ml <= 104 && Math.abs(ml - mr) > 8) || (pl >= 32 && pl <= 104)) {
+                el.classList.add('nova-g-left-rail-offset-reset');
+            }
+        }
+    }
+
     function syncLayoutSurfaces() {
+        suppressGoogleLeftRail();
         const container = document.querySelector(adapter.resultsSelector);
         if (!container) return;
         if (SITE_KEY === 'google') {
@@ -3790,6 +3835,37 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         html.nova-site-baidu.nova-serp body #container,
         html.nova-site-google.nova-serp body #main #rcnt,
         html.nova-site-google.nova-serp body #rcnt { padding-inline: 14px !important; }
+    }
+    /* Suppress Google's desktop AI Mode left sidebar & reset left-rail page offsets (1.5.1). */
+    html.nova-site-google.nova-serp:not(.nova-mobile) .O1wTmf,
+    html.nova-site-google.nova-serp:not(.nova-mobile) body > [data-below-delight],
+    html.nova-site-google.nova-serp:not(.nova-mobile) [data-aim-sidebar],
+    html.nova-site-google.nova-serp:not(.nova-mobile) body > div > div:has(> div[jsaction*="aimOpenThreadsView"]),
+    html.nova-site-google.nova-serp:not(.nova-mobile) body > div:has(> [jsaction*="aimOpenThreadsView"]),
+    html.nova-site-google.nova-serp:not(.nova-mobile) .nova-g-left-rail-hidden {
+        display: none !important;
+        transition: none !important;
+    }
+    html.nova-site-google.nova-serp:not(.nova-mobile) body,
+    html.nova-site-google.nova-serp:not(.nova-mobile) body .plsC5e,
+    html.nova-site-google.nova-serp:not(.nova-mobile) body > div:has(> div > div[jsaction*="aimOpenThreadsView"]),
+    html.nova-site-google.nova-serp:not(.nova-mobile) .nova-g-left-rail-offset-reset {
+        margin-left: 0 !important;
+        padding-left: 0 !important;
+        transition: none !important;
+    }
+    html.nova-site-google.nova-serp:not(.nova-mobile) body div[style*="z-index"]:has(> #searchform) {
+        left: 0 !important;
+        margin-left: 0 !important;
+    }
+    html.nova-site-google.nova-serp:not(.nova-mobile) body :is(#rcnt .M8OgIe, #rcnt #taw, #rcnt #topstuff) {
+        margin-left: 0 !important;
+    }
+    @media (min-width: 980px) {
+        html.nova-site-google.nova-serp:not(.nova-mobile) body:has([data-below-delight], .O1wTmf, .nova-g-left-rail-hidden) #searchform .logo:has(a, img, svg) {
+            display: inline-flex !important;
+            align-items: center !important;
+        }
     }
     `;
 
@@ -4050,6 +4126,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         --cos-color-border-minor: var(--nova-card-line) !important;
     }
     html.nova-site-baidu.nova-serp body #container #content_left .nova-bd-card,
+    html.nova-site-baidu.nova-serp body #container #content_left > #double > :is(.c-container, .result, .result-op),
     html.nova-site-baidu.nova-serp body #container #content_left > .c-container,
     html.nova-site-baidu.nova-serp body #container #content_left > .result,
     html.nova-site-baidu.nova-serp body #container #content_left > .result-op {
@@ -5576,7 +5653,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
         panel.setAttribute('aria-modal', 'true');
         panel.setAttribute('aria-labelledby', 'nova-title');
         panel.innerHTML = `
-            <header><div><h2 id="nova-title">搜索页外观与增强</h2><small>Nova · ${adapter.label} · 1.5.0</small></div><button type="button" id="nova-close" aria-label="关闭设置">×</button></header>
+            <header><div><h2 id="nova-title">搜索页外观与增强</h2><small>Nova · ${adapter.label} · 1.5.1</small></div><button type="button" id="nova-close" aria-label="关闭设置">×</button></header>
             <label class="nova-field" for="nova-mode">外观<select id="nova-mode"><option value="auto">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
             <label class="nova-field" for="nova-accent">强调色<select id="nova-accent"><option value="violet">Nova 紫</option><option value="blue">Firefox 蓝</option></select></label>
             <label class="nova-field" for="nova-layout">结果布局<select id="nova-layout"><option value="auto">跟随 AC／默认双列</option><option value="single">单列</option><option value="double">双列</option></select></label>
@@ -5683,6 +5760,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             buildControlUI();
             // Disconnect while classifying & decorating cards so our own DOM additions do not self-trigger.
             resultObserver?.disconnect();
+            suppressGoogleLeftRail();
             classifyAllResults();
             syncLayoutSurfaces();
             syncNativeMobileSurfaces();
@@ -5694,6 +5772,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             scheduleMasonrySync();
             if (resultsRoot) resultObserver?.observe(resultsRoot, { childList: true, subtree: true });
         } else {
+            suppressGoogleLeftRail();
             syncKnowledgePanel();
             syncQuickBar();
         }
@@ -5740,7 +5819,7 @@ html.nova-site-google.nova-serp, html.nova-site-google.nova-serp :is(body, #main
             if (queryChanged || rootChanged || touchedAc || touchedBaiduHead || touchedBingHead) queueRefresh();
             if (SITE_KEY === 'google' && mutations.some(m =>
                 m.target.closest?.('#atvcap, #taw, #topstuff, #eKIzJc, .YzCcne, .CuvrIe, .M8OgIe, #botstuff') ||
-                [...m.addedNodes].some(n => n.nodeType === 1 && (n.matches?.('#eKIzJc, .YzCcne, .CuvrIe, .M8OgIe') || n.querySelector?.('#eKIzJc, .YzCcne')))
+                [...m.addedNodes].some(n => n.nodeType === 1 && (n.matches?.('#eKIzJc, .YzCcne, .CuvrIe, .M8OgIe, .O1wTmf, [data-below-delight], [data-aim-sidebar], [jsaction*="aimOpenThreadsView"]') || n.querySelector?.('#eKIzJc, .YzCcne, .O1wTmf, [data-below-delight], [data-aim-sidebar], [jsaction*="aimOpenThreadsView"]')))
             )) queueRefresh();
         });
         pageObserver.observe(document.body, { childList: true, subtree: true });

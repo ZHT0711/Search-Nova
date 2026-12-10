@@ -1,8 +1,13 @@
-# Search Nova 1.5.0
+# Search Nova 1.5.1
 
 根据朋友提供的 Search Material 3 Expressive 9.2 改编的独立用户脚本。成品是本目录的 `Search-Nova.user.js`；原文件没有覆盖或修改。
 
 - **远程安装 / 自动更新**：直接在 Violentmonkey / Tampermonkey 所在的浏览器打开 [Search-Nova.user.js（Raw）](https://raw.githubusercontent.com/ZHT0711/Search-Nova/main/Search-Nova.user.js) 即可安装或覆盖本地版，后续支持自动检查更新。
+
+## 1.5.1 Google 桌面左侧 AI 边栏隐藏与布局修正
+
+- **自动隐藏 Google 桌面左侧 AI 模式竖栏**：在桌面端 Google 搜索结果页通过 `document-start` 样式与结构/几何兜底识别（覆盖 `.O1wTmf`、`[data-below-delight]`、`[data-aim-sidebar]`、`aimOpenThreadsView` 及左侧固定竖栏兜底）隐藏新推出的左侧常驻 AI 边栏。
+- **清除残留左偏移与防遮挡**：重置 `body`、`.plsC5e`、搜索顶栏外层与 `#rcnt` 顶部提示区因侧栏留出的左外边距/内边距，恢复全宽居中排版，避免 `#nova-quickbar`、拼写提示与结果卡片左侧被遮挡或裁切。
 
 ## 1.5.0 全量视觉与组件打磨（18 项改进 + 实页修复）
 
